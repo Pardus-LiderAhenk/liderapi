@@ -3,6 +3,7 @@ package tr.org.lider.controllers;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
 import java.util.Map;
+import java.util.List;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.xml.bind.DatatypeConverter;
@@ -29,6 +30,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import tr.org.lider.constant.RoleConstants;
 import tr.org.lider.entities.PluginTask;
 import tr.org.lider.models.ConfigParams;
+import tr.org.lider.repositories.PluginTaskRepository;
 import tr.org.lider.services.ConfigurationService;
 import tr.org.lider.services.TaskService;
 import tr.org.lider.utils.FileCopyUtils;
@@ -52,7 +54,11 @@ public class MultipleFileTransferController {
 	
 	@Autowired
 	ConfigurationService configurationService;
-	
+
+	@Autowired
+	PluginTaskRepository pluginTaskRepository;
+
+	@Secured({ RoleConstants.ROLE_ADMIN, RoleConstants.ROLE_FILE_TRANSFER })
 	@Operation(summary = "Gets running files during file transfer ", description = "", tags = { "file-transfer" })
 	@ApiResponses(value = { 
 			  @ApiResponse(responseCode = "200", description = ""),
@@ -61,7 +67,23 @@ public class MultipleFileTransferController {
 	@PostMapping(value="/execute")
 	public ResponseEntity<IRestResponse> executeTask(@RequestBody PluginTask requestBody, HttpServletRequest request)
 			throws UnsupportedEncodingException {
-		
+
+		String endpoint = "/api/file-transfer/task/execute";
+		List<PluginTask> task = pluginTaskRepository.findByCommandId(requestBody.getCommandId());
+
+		if (task.isEmpty()) {
+			logger.warn("Unknown commandId '{}' on endpoint '{}'", requestBody.getCommandId(), endpoint);
+			return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+		}
+
+		String requiredRole = task.getFirst().getRole();
+
+		if (!RoleConstants.ROLE_FILE_TRANSFER.equals(requiredRole)) {
+			logger.warn("CommandId '{}' role mismatch on '{}'. Expected: '{}', Found: '{}'",
+					requestBody.getCommandId(), endpoint, RoleConstants.ROLE_FILE_TRANSFER, requiredRole);
+			return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+		}
+
 		Map<String, Object> parameterMap = requestBody.getParameterMap();
 		String encodedFile = (String) parameterMap.get("encodedFile");
 		byte[] fileAsByteArr = DatatypeConverter.parseBase64Binary(encodedFile);
