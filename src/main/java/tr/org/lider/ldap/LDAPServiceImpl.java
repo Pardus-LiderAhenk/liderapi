@@ -11,13 +11,19 @@ import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -57,6 +63,7 @@ import org.apache.directory.api.ldap.model.name.Dn;
 import org.apache.directory.ldap.client.api.LdapConnection;
 import org.apache.directory.ldap.client.api.LdapConnectionConfig;
 import org.apache.directory.ldap.client.api.LdapConnectionPool;
+import org.apache.directory.ldap.client.api.LdapNetworkConnection;
 import org.apache.directory.ldap.client.api.PoolableLdapConnectionFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -109,6 +116,67 @@ public class LDAPServiceImpl implements ILDAPService {
 	private LdapConnectionPool pool;
 
 	/**
+	 * Upper bound for LDAP network operations, in milliseconds.
+	 *
+	 * <p>The Apache Directory API default is {@code LdapConnectionConfig.DEFAULT_TIMEOUT} (30 s) and that
+	 * is the only bound while a connection is being closed ({@code unBind()} -&gt; MINA write future). The
+	 * write future sometimes never completes, so the pool shutdown inside {@code releaseConnection()}
+	 * blocked the caller for exactly 30 s. For agent registration that is fatal: the agent's default
+	 * {@code registration_timeout} is 30 s, so it times out, retries, and never converges.</p>
+	 *
+	 * <p>Healthy operations take &lt;100 ms, so 5 s does not change behaviour for them. It is applied on
+	 * the borrowed connection because {@code LdapConnectionConfig} has no timeout setter in the API
+	 * version this project depends on (1.0.0-M20).</p>
+	 */
+	private static final long LDAP_OPERATION_TIMEOUT_MS = 5000L;
+
+	/**
+	 * Maps a borrowed connection to the pool that handed it out.
+	 *
+	 * <p>{@code pool} is a single field while {@code getConnection()} rebuilds the pool on every call, so
+	 * concurrent requests overwrite each other's pool: (a) a thread can borrow a connection that was bound
+	 * with another thread's credentials (authorization leak), and (b) {@code releaseConnection()} returns the
+	 * connection to a pool it does not belong to and then closes that pool while its own connections are
+	 * still in use. Nested LDAP calls (e.g. {@code deleteEntry}) hit the same problem on a single thread.
+	 * Tracking the owning pool per connection keeps every operation with its own pool; the bind semantics
+	 * (the logged-in user's identity) are unchanged.</p>
+	 */
+	private final Map<LdapConnection, LdapConnectionPool> connectionOwner =
+			Collections.synchronizedMap(new IdentityHashMap<LdapConnection, LdapConnectionPool>());
+
+	/**
+	 * Returning a connection and closing its pool runs OFF the request thread.
+	 *
+	 * <p>A thread dump taken while an operation was stalled shows exactly where the time goes:
+	 * {@code releaseConnection -> LdapConnectionPool.close -> AbstractPoolableLdapConnectionFactory.destroyObject
+	 * -> LdapNetworkConnection.unBind -> DefaultIoFuture.await0}. The MINA write future for the unbind request
+	 * sometimes never completes and the caller blocks until the timeout expires. Closing a pool is not work the
+	 * caller has to wait for, so it is handed to a small background pool: the latency an agent or a console user
+	 * sees is now the latency of the LDAP operation itself.</p>
+	 *
+	 * <p>If the queue fills up, {@code CallerRunsPolicy} falls back to the old synchronous behaviour, so neither
+	 * threads nor file descriptors can pile up without bound. The threads are daemons and time out when idle.</p>
+	 */
+	private final ThreadPoolExecutor poolCloser = createPoolCloser();
+
+	private static ThreadPoolExecutor createPoolCloser() {
+		ThreadFactory threadFactory = new ThreadFactory() {
+			private int counter = 0;
+
+			@Override
+			public synchronized Thread newThread(Runnable r) {
+				Thread t = new Thread(r, "lider-ldap-pool-close-" + (++counter));
+				t.setDaemon(true);
+				return t;
+			}
+		};
+		ThreadPoolExecutor executor = new ThreadPoolExecutor(8, 8, 60L, TimeUnit.SECONDS,
+				new ArrayBlockingQueue<Runnable>(512), threadFactory, new ThreadPoolExecutor.CallerRunsPolicy());
+		executor.allowCoreThreadTimeOut(true);
+		return executor;
+	}
+
+	/**
 	 * Pattern for task privileges (e.g. [TASK:dc=mys,dc=pardus,dc=org:ALL],
 	 * [TASK:dc=mys,dc=pardus,dc=org:EXECUTE_SCRIPT] )
 	 */
@@ -127,14 +195,12 @@ public class LDAPServiceImpl implements ILDAPService {
 	 */
 	@Override
 	public LdapConnection getConnection() throws LdapException {
-		LdapConnection connection = null;
 		try {
-			setParams();
-			connection = pool.getConnection();
+			// The pool belongs to this operation; it is kept local so concurrent requests cannot overwrite it.
+			return borrowConnection(createPool(connectionConfig()));
 		} catch (Exception e) {
 			throw new LdapException(e);
 		}
-		return connection;
 	}
 
 	/**
@@ -143,14 +209,12 @@ public class LDAPServiceImpl implements ILDAPService {
 	 * @throws LdapException
 	 */
 	public LdapConnection getConnectionForConfig() throws LdapException {
-		LdapConnection connection = null;
 		try {
-			setParamsForConfig();
-			connection = pool.getConnection();
+			// The pool belongs to this operation; it is kept local so concurrent requests cannot overwrite it.
+			return borrowConnection(createPool(connectionConfigForConfig()));
 		} catch (Exception e) {
 			throw new LdapException(e);
 		}
-		return connection;
 	}
 
 	/**
@@ -159,19 +223,27 @@ public class LDAPServiceImpl implements ILDAPService {
 	 * @throws LdapException
 	 */
 	public LdapConnection getConnectionForAdmin() throws LdapException {
-		LdapConnection connection = null;
 		try {
-			setParamsForAdmin();
-			connection = pool.getConnection();
+			// The pool belongs to this operation; it is kept local so concurrent requests cannot overwrite it.
+			return borrowConnection(createPool(connectionConfigForAdmin()));
 		} catch (Exception e) {
 			throw new LdapException(e);
 		}
-		return connection;
 	}
 	
 	@PreDestroy
 	public void destroy() {
 		logger.info("Destroying LDAP service...");
+		// First the pending background closes, then the pools of connections that were never released.
+		poolCloser.shutdown();
+		try {
+			poolCloser.awaitTermination(15L, TimeUnit.SECONDS);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
+		for (LdapConnectionPool open : drainPools()) {
+			closePool(open);
+		}
 		try {
 			if(pool != null) {
 				pool.close();
@@ -187,18 +259,87 @@ public class LDAPServiceImpl implements ILDAPService {
 	 * @param ldapConnection
 	 */
 	@Override
-	public void releaseConnection(LdapConnection ldapConnection) {
-		try {
-			pool.releaseConnection(ldapConnection);
-			if(pool != null) {
-				pool.close();
+	public void releaseConnection(final LdapConnection ldapConnection) {
+		if (ldapConnection == null) {
+			return;
+		}
+		// Return the connection to ITS OWN pool. The previous code used the shared field, so whenever a
+		// concurrent request or a nested LDAP call had replaced it, the connection was returned to a foreign
+		// pool and that pool was closed while its own connections were still in use.
+		final LdapConnectionPool owner = connectionOwner.remove(ldapConnection);
+		if (owner == null) {
+			logger.warn("Released LDAP connection has no owning pool; closing it directly.");
+			try {
+				ldapConnection.close();
+			} catch (Exception e) {
+				logger.error(e.getMessage(), e);
 			}
+			return;
+		}
+		// Off the request thread: a stalled unBind must not be something the agent waits for.
+		poolCloser.execute(new Runnable() {
+			@Override
+			public void run() {
+				releaseAndClose(owner, ldapConnection);
+			}
+		});
+	}
+
+	/** Returns the connection to its pool and closes that pool (background task). */
+	private void releaseAndClose(LdapConnectionPool connectionPool, LdapConnection connection) {
+		try {
+			connectionPool.releaseConnection(connection);
+		} catch (Exception e) {
+			logger.error(e.getMessage(), e);
+		}
+		closePool(connectionPool);
+	}
+
+	/** Borrow a connection from the given pool and remember which pool owns it. */
+	private LdapConnection borrowConnection(LdapConnectionPool connectionPool) throws Exception {
+		LdapConnection connection;
+		try {
+			connection = connectionPool.getConnection();
+		} catch (Exception e) {
+			closePool(connectionPool);
+			throw e;
+		}
+		if (connection == null) {
+			closePool(connectionPool);
+			throw new LdapException("LDAP connection pool returned no connection");
+		}
+		if (connection instanceof LdapNetworkConnection) {
+			// Bound network waits - notably the unBind() write future while the pool is being closed.
+			((LdapNetworkConnection) connection).setTimeOut(LDAP_OPERATION_TIMEOUT_MS);
+		}
+		connectionOwner.put(connection, connectionPool);
+		return connection;
+	}
+
+	/** Close a pool; a failure while closing must not propagate to the caller. */
+	private void closePool(LdapConnectionPool connectionPool) {
+		try {
+			connectionPool.close();
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
 		}
 	}
 
+	/** Empty the owner map and return the pools that are still open. */
+	private List<LdapConnectionPool> drainPools() {
+		synchronized (connectionOwner) {
+			List<LdapConnectionPool> open = new ArrayList<LdapConnectionPool>(connectionOwner.values());
+			connectionOwner.clear();
+			return open;
+		}
+	}
+
+	/** Kept for existing callers: builds the pool into the shared field. */
 	public void setParams() throws Exception {
+		pool = createPool(connectionConfig());
+	}
+
+	private LdapConnectionConfig connectionConfig() throws Exception {
 		LdapConnectionConfig lconfig = new LdapConnectionConfig();
 		lconfig.setLdapHost(configurationService.getLdapServer());
 		lconfig.setLdapPort(Integer.parseInt(configurationService.getLdapPort()));
@@ -226,17 +367,15 @@ public class LDAPServiceImpl implements ILDAPService {
 			lconfig.setUseSsl(false);
 		}
 
-		// Create connection pool
-		PoolableLdapConnectionFactory factory = new PoolableLdapConnectionFactory(lconfig);
-		pool = new LdapConnectionPool(factory);
-		pool.setTestOnBorrow(true);
-		pool.setMaxActive(-1);
-		pool.setMaxWait(3000);
-		pool.setWhenExhaustedAction(GenericObjectPool.WHEN_EXHAUSTED_BLOCK);
-		logger.debug(this.toString());
+		return lconfig;
 	}
 
+	/** Kept for existing callers: builds the pool into the shared field. */
 	public void setParamsForConfig() throws Exception {
+		pool = createPool(connectionConfigForConfig());
+	}
+
+	private LdapConnectionConfig connectionConfigForConfig() throws Exception {
 		LdapConnectionConfig lconfig = new LdapConnectionConfig();
 		lconfig.setLdapHost(configurationService.getLdapServer());
 		lconfig.setLdapPort(Integer.parseInt(configurationService.getLdapPort()));
@@ -253,17 +392,15 @@ public class LDAPServiceImpl implements ILDAPService {
 			lconfig.setUseSsl(false);
 		}
 
-		// Create connection pool
-		PoolableLdapConnectionFactory factory = new PoolableLdapConnectionFactory(lconfig);
-		pool = new LdapConnectionPool(factory);
-		pool.setTestOnBorrow(true);
-		pool.setMaxActive(-1);
-		pool.setMaxWait(3000);
-		pool.setWhenExhaustedAction(GenericObjectPool.WHEN_EXHAUSTED_BLOCK);
-		logger.debug(this.toString());
+		return lconfig;
 	}
 
+	/** Kept for existing callers: builds the pool into the shared field. */
 	public void setParamsForAdmin() throws Exception {
+		pool = createPool(connectionConfigForAdmin());
+	}
+
+	private LdapConnectionConfig connectionConfigForAdmin() throws Exception {
 		LdapConnectionConfig lconfig = new LdapConnectionConfig();
 		lconfig.setLdapHost(configurationService.getLdapServer());
 		lconfig.setLdapPort(Integer.parseInt(configurationService.getLdapPort()));
@@ -279,16 +416,21 @@ public class LDAPServiceImpl implements ILDAPService {
 			lconfig.setUseSsl(false);
 		}
 
-		// Create connection pool
-		PoolableLdapConnectionFactory factory = new PoolableLdapConnectionFactory(lconfig);
-		pool = new LdapConnectionPool(factory);
-		pool.setTestOnBorrow(true);
-		pool.setMaxActive(-1);
-		pool.setMaxWait(3000);
-		pool.setWhenExhaustedAction(GenericObjectPool.WHEN_EXHAUSTED_BLOCK);
-		logger.debug(this.toString());
+		return lconfig;
 	}
 	
+	/** Builds a new pool from the given configuration (the pool part of the former setParams* methods). */
+	private LdapConnectionPool createPool(LdapConnectionConfig lconfig) {
+		PoolableLdapConnectionFactory factory = new PoolableLdapConnectionFactory(lconfig);
+		LdapConnectionPool newPool = new LdapConnectionPool(factory);
+		newPool.setTestOnBorrow(true);
+		newPool.setMaxActive(-1);
+		newPool.setMaxWait(3000);
+		newPool.setWhenExhaustedAction(GenericObjectPool.WHEN_EXHAUSTED_BLOCK);
+		logger.debug(this.toString());
+		return newPool;
+	}
+
 	private TrustManager createCustomTrustManager() {
 		return new X509TrustManager() {
 			public X509Certificate[] getAcceptedIssuers() {
