@@ -57,13 +57,16 @@ public class AgentImpl implements Serializable{
 	@Column(name = "HOSTNAME", nullable = false)
 	private String hostname;
 
-	@Column(name = "IP_ADDRESSES", nullable = false)
+	// Length mirrors AddressListUtil.COLUMN_LENGTH; the REGISTER message is reduced to that bound.
+	@Column(name = "IP_ADDRESSES", nullable = false, length = tr.org.lider.utils.AddressListUtil.COLUMN_LENGTH)
 	private String ipAddresses; // Comma-separated IP addresses
 	
 	@Column(name = "USER_DIRECTORY_DOMAIN")
 	private String userDirectoryDomain; 
 
-	@Column(name = "MAC_ADDRESSES", nullable = false)
+	// Length mirrors AddressListUtil.COLUMN_LENGTH (the schema is managed with ddl-auto=update, which
+	// cannot widen an existing column, so the overflow is prevented on the data side).
+	@Column(name = "MAC_ADDRESSES", nullable = false, length = tr.org.lider.utils.AddressListUtil.COLUMN_LENGTH)
 	private String macAddresses; // Comma-separated MAC addresses
 
 	@Temporal(TemporalType.TIMESTAMP)
