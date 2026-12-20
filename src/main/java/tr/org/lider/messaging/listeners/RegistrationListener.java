@@ -20,6 +20,7 @@
 package tr.org.lider.messaging.listeners;
 
 import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.regex.Pattern;
 
 import org.jivesoftware.smack.SmackException.NotConnectedException;
@@ -34,8 +35,10 @@ import org.springframework.stereotype.Component;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import tr.org.lider.message.service.IMessagingService;
+import tr.org.lider.messaging.enums.StatusCode;
 import tr.org.lider.messaging.messages.ILiderMessage;
 import tr.org.lider.messaging.messages.RegistrationMessageImpl;
+import tr.org.lider.messaging.messages.RegistrationResponseMessageImpl;
 import tr.org.lider.messaging.subscribers.DefaultRegistrationSubscriberImpl;
 import tr.org.lider.messaging.subscribers.HostNameRegistrationSubscriberImpl;
 import tr.org.lider.messaging.subscribers.IPAddressRegistrationSubscriberImpl;
@@ -148,17 +151,36 @@ public class RegistrationListener implements StanzaListener, StanzaFilter {
 						client.sendMessage(postRegistrationMessage);
 					}
 				} catch (Exception e) {
-					logger.warn(e.getMessage(), e);
-					logger.warn("Falling back to default subscriber.");
-//					// Fall back to default subscriber if there is no other!
-//					responseMessage = subscriber.messageReceived(message);
-//					if (responseMessage != null) {
-//						client.sendMessage(new ObjectMapper().writeValueAsString(responseMessage), msg.getFrom());
-//					}
+					// Always answer the agent when registration fails. The exception used to be logged only
+					// (the error reply was commented out), and because the agent waits for a reply it retried
+					// after registration_timeout - forever. One real example: a client running Docker reports
+					// 14 interfaces, the agent row insert fails with "Data too long for column 'mac_addresses'"
+					// and the agent re-registers in a loop. REGISTRATION_ERROR ends that loop on the agent side.
+					logger.error("Agent registration failed, replying REGISTRATION_ERROR: {}", e.getMessage(), e);
+					sendRegistrationError(msg);
 				}
 			}
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
+			// The body could not be parsed either: still do not leave the agent without a reply.
+			sendRegistrationError(msg);
+		}
+	}
+
+	/**
+	 * Sends a REGISTRATION_ERROR reply to the agent. The exception detail stays in the server log; the
+	 * reply carries no internal error text (SQL, DN, stack trace).
+	 */
+	private void sendRegistrationError(Message msg) {
+		if (msg == null || msg.getFrom() == null) {
+			return;
+		}
+		try {
+			RegistrationResponseMessageImpl error = new RegistrationResponseMessageImpl(StatusCode.REGISTRATION_ERROR,
+					"Registration could not be completed. See Lider server logs.", null, null, new Date());
+			client.sendMessage(new ObjectMapper().writeValueAsString(error), msg.getFrom());
+		} catch (Exception e) {
+			logger.error("Could not send REGISTRATION_ERROR response: {}", e.getMessage(), e);
 		}
 	}
 	

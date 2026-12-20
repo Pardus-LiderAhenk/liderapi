@@ -26,6 +26,7 @@ import java.util.Map;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 import tr.org.lider.messaging.enums.AgentMessageType;
+import tr.org.lider.utils.AddressListUtil;
 
 /**
  */
@@ -98,7 +99,8 @@ public class RegistrationMessageImpl implements Serializable {
 	}
 
 	public void setIpAddresses(String ipAddresses) {
-		this.ipAddresses = ipAddresses;
+		// c_agent.ip_addresses is varchar(255): drop duplicates and fit without splitting an entry.
+		this.ipAddresses = AddressListUtil.normalize(ipAddresses);
 	}
 
 	
@@ -107,7 +109,10 @@ public class RegistrationMessageImpl implements Serializable {
 	}
 
 	public void setMacAddresses(String macAddresses) {
-		this.macAddresses = macAddresses;
+		// c_agent.mac_addresses is varchar(255). A client running Docker reports 14 interfaces, which is
+		// 292 characters, and the insert used to fail with "Data too long for column 'mac_addresses'" -
+		// registration then never completed.
+		this.macAddresses = AddressListUtil.normalize(macAddresses);
 	}
 
 	
