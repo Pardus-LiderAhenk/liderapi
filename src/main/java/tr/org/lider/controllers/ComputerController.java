@@ -6,6 +6,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import org.apache.directory.api.ldap.model.exception.LdapException;
 import org.apache.directory.api.ldap.model.message.SearchScope;
@@ -53,7 +54,8 @@ import tr.org.lider.services.ConfigurationService;
 import tr.org.lider.services.OperationLogService;
 import tr.org.lider.services.PluginService;
 import tr.org.lider.services.TaskService;
-import tr.org.lider.utils.IRestResponse;;
+import tr.org.lider.utils.IRestResponse;
+import tr.org.lider.utils.RestResponseStatus;
 
 
 /**
@@ -66,6 +68,10 @@ import tr.org.lider.utils.IRestResponse;;
 public class ComputerController {
 
 	Logger logger = LoggerFactory.getLogger(ComputerController.class);
+
+	// RFC 1123 hostname label. Uppercase is allowed as in registration; uniqueness is checked case-insensitively
+	// since XMPP JIDs are case-folded
+	private static final Pattern HOSTNAME_PATTERN = Pattern.compile("^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$");
 
 	@Autowired
 	private LDAPServiceImpl ldapService;
@@ -448,8 +454,7 @@ public class ComputerController {
 		try {
 			logger.info("Agent move request has been receieved. Agent will be moved from: " + sourceDN + " to: " + destinationDN);
 			//check memberships and if membership exists in any group update DN info
-			String newAgentDN = "cn=" + sourceCN + "," + destinationDN;
-			ldapService.moveEntry(sourceDN, destinationDN);
+			String newAgentDN = ldapService.moveEntry(sourceDN, destinationDN, configurationService.getAgentLdapBaseDn());
 			List<LdapEntry> subEntries = ldapService.search("member", sourceDN, new String[] {"*"});
 			for (LdapEntry ldapEntry : subEntries) {
 
@@ -535,10 +540,12 @@ public class ComputerController {
 		dnList.add(agentDN);
 		//if only agent is online send delete task
 		//if agent is offline just delete from database and ldap
+		PluginTask requestBody = null;
+		List<LdapEntry> targets = null;
 		if(isAgentOnline) {
 			PluginImpl plugin = new PluginImpl();
 			plugin = pluginService.findPluginIdByName("ldap");
-			PluginTask requestBody = new PluginTask();
+			requestBody = new PluginTask();
 			requestBody.setCommandId("DELETE_AGENT");
 			requestBody.setPlugin(plugin);
 
@@ -551,11 +558,11 @@ public class ComputerController {
 			entryList.add(ldapEntry);
 
 			requestBody.setEntryList(entryList);
-			IRestResponse restResponse = taskService.execute(requestBody);
-			logger.debug("Completed processing request, returning result: {}", restResponse.toJson());
+			// the task needs the entry to find its target, so the target is looked up before the delete
+			targets = taskService.findTargets(requestBody);
 		}
 
-		agentService.deleteAgent(agentDN);
+		// LDAP checks the rights of the console user: when it refuses, the client and the database stay as they are
 		try {
 			ldapService.deleteEntry(agentDN);
 		} catch (LdapException e) {
@@ -567,7 +574,17 @@ public class ComputerController {
 					.build();
 			
 		}
-		
+
+		if (requestBody != null) {
+			try {
+				IRestResponse restResponse = taskService.execute(requestBody, targets);
+				logger.debug("Completed processing request, returning result: {}", restResponse.toJson());
+			} catch (RuntimeException e) {
+				// the entry is already gone, so the database has to follow
+				logger.error("{} was deleted but the client could not be told: {}", agentDN, e.getMessage(), e);
+			}
+		}
+		agentService.deleteAgent(agentDN);
 		commandService.deleteAgentCommands(agentDN, agentUID);
 		return ResponseEntity
 				.status(HttpStatus.OK)
@@ -588,40 +605,50 @@ public class ComputerController {
 			@RequestParam(value="cn", required=true) String cn,
 			@RequestParam(value="newHostname", required=true) String newHostname) {
 		logger.info("Agent rename request has been receieved. DN: " + agentDN);
-		
-		List<AgentImpl> agent = agentService.findAgentByDn(agentDN);
-		Boolean isAgentOnline = false;
-		if(agent != null && agent.size() > 0) {
-			isAgentOnline = messagingService.isRecipientOnline(agent.get(0).getJid());
+
+		// 400 is not used in this endpoint since liderui logs the user out on every 400 response
+		if (!HOSTNAME_PATTERN.matcher(newHostname).matches()) {
+			logger.error("Invalid hostname for rename: " + newHostname);
+			return new ResponseEntity<Boolean>(false, HttpStatus.UNPROCESSABLE_ENTITY);
 		}
-		
+
+		List<AgentImpl> agent = agentService.findAgentByDn(agentDN);
+		if (agent == null || agent.isEmpty()) {
+			logger.error("Agent could not be found for rename. DN: " + agentDN);
+			return new ResponseEntity<Boolean>(false, HttpStatus.NOT_FOUND);
+		}
+
+		if(agentService.findAgentByHostname(newHostname).size() > 0) {
+			return new ResponseEntity<Boolean>(false, HttpStatus.CONFLICT);
+		}
+
+		// uid must be unique in directory. Otherwise uid update fails after ahenk has already renamed itself
+		try {
+			if (!ldapService.search("uid", newHostname, new String[] { "uid" }).isEmpty()
+					|| !ldapService.search("cn", newHostname, new String[] { "cn" }).isEmpty()) {
+				logger.error("Hostname is already used in directory: " + newHostname);
+				return new ResponseEntity<Boolean>(false, HttpStatus.CONFLICT);
+			}
+		} catch (LdapException e) {
+			logger.error("Error occured while checking hostname in directory. Message: " + e.getMessage());
+			return new ResponseEntity<Boolean>(false, HttpStatus.INTERNAL_SERVER_ERROR);
+		}
+
+		// Ahenk changes its own hostname, so it must be online. Otherwise LDAP entry would be renamed
+		// while the client keeps its old hostname and uid.
+		if (!messagingService.isRecipientOnline(agent.get(0).getJid())) {
+			logger.error("Agent is offline, rename request is rejected. DN: " + agentDN);
+			return new ResponseEntity<Boolean>(false, HttpStatus.EXPECTATION_FAILED);
+		}
+
 		String newAgentDN = agentDN.replace("cn=" + cn, "cn=" + newHostname);
 
 		List<LdapEntry> entryList = new  ArrayList<LdapEntry>();
 		LdapEntry ldapEntryForTask = ldapService.getEntryDetail(agentDN);
 		entryList.add(ldapEntryForTask);
 
-		if(agentService.findAgentByHostname(newHostname).size() > 0) {
-			return new ResponseEntity<Boolean>(false, HttpStatus.CONFLICT);
-		}
-		try {
-			//update uid attribute
-			ldapService.renameHostname("uid", newHostname, agentDN);
-			
-			messagingService.addClientToRoster(newHostname + "@"+configurationService.getXmppServiceName());
-
-			//check memberships and if membership exists in any group update DN info
-			ldapService.renameEntry(agentDN, "cn=" + newHostname);
-			List<LdapEntry> subEntries = ldapService.search("member", agentDN, new String[] {"*"});
-			for (LdapEntry ldapEntry : subEntries) {
-				ldapService.updateEntryAddAtribute(ldapEntry.getDistinguishedName(), "member", newAgentDN);
-				ldapService.updateEntryRemoveAttributeWithValue(ldapEntry.getDistinguishedName(), "member", agentDN);
-			}
-		} catch (LdapException e) {
-			logger.error("Error occured while renaming the agent. Message: " + e.getMessage());
-		}
 		String directoryType = agent.get(0).getUserDirectoryDomain();
-		if (directoryType == "AD") {
+		if ("AD".equals(directoryType)) {
 			directoryType = "ACTIVE_DIRECTORY";
 		}
 
@@ -633,22 +660,43 @@ public class ComputerController {
 		parameterMap.put("directory_server", directoryType);
 		List<String> dnList = new ArrayList<>();
 		dnList.add(agentDN);
-		
-		if(isAgentOnline) {
-			PluginImpl plugin = new PluginImpl();
-			plugin = pluginService.findPluginIdByName("ldap");
-			PluginTask requestBody = new PluginTask();
-			requestBody.setCommandId("RENAME_ENTRY");
-			requestBody.setPlugin(plugin);
 
-			requestBody.setParameterMap(parameterMap);
-			requestBody.setDnType(DNType.AHENK);
-			requestBody.setState(1);
-			requestBody.setDnList(dnList);
+		// Task must be sent before LDAP is updated: TaskService validates the target with current DN and uid
+		// and the message is delivered to the JID that agent is currently connected with.
+		PluginImpl plugin = pluginService.findPluginIdByName("ldap");
+		PluginTask requestBody = new PluginTask();
+		requestBody.setCommandId("RENAME_ENTRY");
+		requestBody.setPlugin(plugin);
 
-			requestBody.setEntryList(entryList);
-			IRestResponse restResponse = taskService.execute(requestBody);
-			logger.debug("Completed processing request, returning result: {}", restResponse.toJson());
+		requestBody.setParameterMap(parameterMap);
+		requestBody.setDnType(DNType.AHENK);
+		requestBody.setState(1);
+		requestBody.setDnList(dnList);
+
+		requestBody.setEntryList(entryList);
+		IRestResponse restResponse = taskService.execute(requestBody);
+		logger.debug("Completed processing request, returning result: {}", restResponse.toJson());
+		if (restResponse.getStatus() != RestResponseStatus.OK) {
+			logger.error("Rename task could not be sent to agent, LDAP entry is not renamed. DN: " + agentDN);
+			return new ResponseEntity<Boolean>(false, HttpStatus.EXPECTATION_FAILED);
+		}
+
+		try {
+			//update uid attribute
+			ldapService.renameHostname("uid", newHostname, agentDN);
+
+			messagingService.addClientToRoster(newHostname + "@"+configurationService.getXmppServiceName());
+
+			//check memberships and if membership exists in any group update DN info
+			ldapService.renameEntry(agentDN, "cn=" + newHostname);
+			List<LdapEntry> subEntries = ldapService.search("member", agentDN, new String[] {"*"});
+			for (LdapEntry ldapEntry : subEntries) {
+				ldapService.updateEntryAddAtribute(ldapEntry.getDistinguishedName(), "member", newAgentDN);
+				ldapService.updateEntryRemoveAttributeWithValue(ldapEntry.getDistinguishedName(), "member", agentDN);
+			}
+		} catch (LdapException e) {
+			logger.error("Error occurred while renaming the agent. Message: " + e.getMessage());
+			return new ResponseEntity<Boolean>(false, HttpStatus.EXPECTATION_FAILED);
 		}
 		//update C_AGENT table
 		agentService.updateHostname(agentDN, newAgentDN, newHostname);
@@ -675,7 +723,6 @@ public class ComputerController {
 		try {
 			for (LdapEntry ldapEntry : selectedEntryArr) {
 				if(ldapEntry.getType().equals(DNType.ORGANIZATIONAL_UNIT)) {
-					//					ldapService.updateOLCAccessRulesAfterEntryDelete(ldapEntry.getDistinguishedName());
 					LdapEntry entry= ldapService.getOuAndOuSubTreeDetail(ldapEntry.getDistinguishedName());
 					if(entry.getChildEntries().size()>0) {
 						return ResponseEntity
@@ -685,6 +732,8 @@ public class ComputerController {
 					}
 					else {
 						
+						ldapService.deleteTree(entry.getDistinguishedName(), configurationService.getAgentLdapBaseDn());
+
 						Map<String, Object> requestData = new HashMap<String, Object>();
 						requestData.put("dn",entry.getDistinguishedName());
 						ObjectMapper dataMapper = new ObjectMapper();
@@ -697,7 +746,6 @@ public class ComputerController {
 						String log = entry.getDistinguishedName()+ " folder has been deleted";
 						operationLogService.saveOperationLog(OperationType.DELETE, log, jsonString.getBytes(), null, null, null);
 						
-						ldapService.deleteNodes(entry);
 						return ResponseEntity
 								.status(HttpStatus.OK)
 								.body(true);

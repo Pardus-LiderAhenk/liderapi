@@ -39,7 +39,6 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import tr.org.lider.constant.RoleConstants;
-import tr.org.lider.entities.CommandImpl;
 import tr.org.lider.entities.OperationType;
 import tr.org.lider.entities.UserSessionImpl;
 import tr.org.lider.ldap.DNType;
@@ -50,9 +49,10 @@ import tr.org.lider.ldap.SearchFilterEnum;
 import tr.org.lider.models.ConfigParams;
 import tr.org.lider.models.UserSessionsModel;
 import tr.org.lider.security.CustomPasswordEncoder;
-import tr.org.lider.services.CommandService;
+import tr.org.lider.services.AuthenticationService;
 import tr.org.lider.services.ConfigurationService;
 import tr.org.lider.services.OperationLogService;
+import tr.org.lider.services.SessionRevocationService;
 import tr.org.lider.services.UserService;
 
 
@@ -66,15 +66,15 @@ public class UserController {
 	
 	@Autowired
 	private LDAPServiceImpl ldapService;
+
+	@Autowired
+	private SessionRevocationService sessionRevocationService;
 	
 	@Autowired
 	private UserService userService;
 	
 	@Autowired
 	private ConfigurationService configurationService;
-	
-	@Autowired
-	private CommandService commandService;
 	
 	@Autowired
 	private CustomPasswordEncoder customPasswordEncoder;
@@ -300,20 +300,7 @@ public class UserController {
 			for (LdapEntry ldapEntry : selectedEntryArr) {
 				userLdapEntry = ldapEntry;
 				if(ldapEntry.getType().equals(DNType.USER)) {
-					List<LdapEntry> subEntries = ldapService.search("member", ldapEntry.getDistinguishedName(), new String[] {"*"});
-					for (LdapEntry groupEntry : subEntries) {
-						if(groupEntry.getAttributesMultiValues().get("member").length > 1) {
-							ldapService.updateEntryRemoveAttributeWithValue(groupEntry.getDistinguishedName(), "member", ldapEntry.getDistinguishedName());
-						} else {
-							ldapService.deleteNodes(ldapService.getOuAndOuSubTreeDetail(groupEntry.getDistinguishedName()));
-							//if there is any policy assigned to that group mark command as deleted
-							List<CommandImpl> commands = commandService.findAllByDN(groupEntry.getDistinguishedName());
-							for (CommandImpl command : commands) {
-								command.setDeleted(true);
-								commandService.updateCommand(command);
-							}
-						}
-					}
+					// groups and policies of the user follow in deleteEntry, only after LDAP accepted the delete
 					ldapService.deleteEntry(ldapEntry.getDistinguishedName());
 					logger.info("User deleted successfully RDN ="+ldapEntry.getDistinguishedName());
 				}
@@ -358,6 +345,8 @@ public class UserController {
 			  @ApiResponse(responseCode = "200", description = "User updated. Successful"),
 			  @ApiResponse(responseCode = "417", description = "Could not update user.Unexpected error occurred", 
 			    content = @Content(schema = @Schema(implementation = String.class))) })
+	// Only admin: ROLE_USERS could change an admin's mail and take the account over with forgot-password.
+	@Secured(RoleConstants.ROLE_ADMIN)
 	@PostMapping(value = "/edit-user",produces = MediaType.APPLICATION_JSON_VALUE)
 	//@RequestMapping(method=RequestMethod.POST, value = "/editUser",produces = MediaType.APPLICATION_JSON_VALUE)
 	public ResponseEntity<LdapEntry> editUser(LdapEntry selectedEntry) {
@@ -429,8 +418,14 @@ public class UserController {
 			  @ApiResponse(responseCode = "200", description = "User password updated. Successful"),
 			  @ApiResponse(responseCode = "417", description = "Could not update user password.Unexpected error occurred", 
 			    content = @Content(schema = @Schema(implementation = String.class))) })
+	// Only admin can change another user's password (ROLE_USERS could change an admin's password).
+	@Secured(RoleConstants.ROLE_ADMIN)
 	@PostMapping(value = "/update-user-password",produces = MediaType.APPLICATION_JSON_VALUE)
 	public ResponseEntity<LdapEntry> updateUserPassword(LdapEntry selectedEntry) {
+		// Own password is changed in the profile, where the current password is asked
+		if (LiderConsoleUserController.isSameDn(selectedEntry.getDistinguishedName(), AuthenticationService.getDn())) {
+			return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+		}
 		try {
 		
 			if(!"".equals(selectedEntry.getUserPassword())){
@@ -444,6 +439,9 @@ public class UserController {
 				operationLogService.saveOperationLog(OperationType.CHANGE_PASSWORD, log, null);
 			} catch (Exception e) {
 				e.printStackTrace();
+			}
+			if (selectedEntry.getUid() != null) {
+				sessionRevocationService.revokeAll(selectedEntry.getUid());
 			}
 			
 			return ResponseEntity
@@ -655,8 +653,7 @@ public class UserController {
 			for (LdapEntry ldapEntry : selectedEntryArr) {
 				deletedLdapEntry = ldapEntry;
 				if(ldapEntry.getType().equals(DNType.ORGANIZATIONAL_UNIT)) {
-					ldapService.updateOLCAccessRulesAfterEntryDelete(ldapEntry.getDistinguishedName());
-					ldapService.deleteNodes(ldapService.getOuAndOuSubTreeDetail(ldapEntry.getDistinguishedName()));
+					ldapService.deleteTree(ldapEntry.getDistinguishedName(), configurationService.getUserLdapBaseDn());
 				}
 			}
 
@@ -768,8 +765,7 @@ public class UserController {
 			@RequestParam(value="destinationDN", required=true) String destinationDN,
 			@RequestParam(value="uid", required=true) String uid) {
 		try {
-			String newUserDN = "uid=" + uid + "," + destinationDN;
-			ldapService.moveEntry(sourceDN, destinationDN);
+			String newUserDN = ldapService.moveEntry(sourceDN, destinationDN, configurationService.getUserLdapBaseDn());
 			String log = sourceDN + " has been moved to " + destinationDN;
 			operationLogService.saveOperationLog(OperationType.MOVE, log, null, null, null, null);
 			LdapEntry ldapEntry = ldapService.getEntryDetail(newUserDN);

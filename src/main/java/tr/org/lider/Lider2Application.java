@@ -1,6 +1,7 @@
 package tr.org.lider;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 
 import jakarta.annotation.PostConstruct;
@@ -14,14 +15,17 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.autoconfigure.domain.EntityScan;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.boot.web.servlet.support.SpringBootServletInitializer;
 import org.springframework.cache.annotation.EnableCaching;
 import org.springframework.context.annotation.ComponentScan;
+import org.springframework.context.event.EventListener;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 
 import tr.org.lider.ldap.LDAPServiceImpl;
 import tr.org.lider.ldap.LdapEntry;
 import tr.org.lider.security.CustomPasswordEncoder;
+import tr.org.lider.services.ConfigurationService;
 
 @SpringBootApplication
 @EnableJpaRepositories(basePackages = {"tr.org.lider"})
@@ -37,6 +41,9 @@ public class Lider2Application extends SpringBootServletInitializer {
 
 	@Autowired
 	private CustomPasswordEncoder encoder;
+
+	@Autowired
+	private ConfigurationService configurationService;
 	
 	@Value("${lider.url}")
 	private String liderURL;
@@ -79,7 +86,9 @@ public class Lider2Application extends SpringBootServletInitializer {
 //    }
 	
 	@PostConstruct
-	public void init() {		
+	public void init() {
+		// passwords of liderConfigParams written by older versions are encrypted once
+		configurationService.migrateSecrets();
 		String filter = "(&(objectClass=pardusAccount)(objectClass=pardusLider)(objectClass=inetOrgPerson))";
 		List<LdapEntry> ldapEntries;
 		try {
@@ -95,6 +104,19 @@ public class Lider2Application extends SpringBootServletInitializer {
 			}
 		} catch (LdapException e) {
 			logger.error(e.getLocalizedMessage());
+		}
+	}
+
+	/**
+	 * lider.url is the address of the password reset e-mail and of the file transfer of ahenk 2.1.0: over HTTP
+	 * what goes there crosses the network readable (ZA-26122216004).
+	 */
+	@EventListener(ApplicationReadyEvent.class)
+	public void warnAboutPlainHttpUrl() {
+		if (liderURL != null && liderURL.trim().toLowerCase(Locale.ROOT).startsWith("http://")) {
+			logger.warn("lider.url is an HTTP address ({}): passwords and file tokens sent there cross the network "
+					+ "readable. Move the web interface to HTTPS with lider-guvenlik-yukseltme.sh web-tls "
+					+ "(ZA-26122216004).", liderURL.trim());
 		}
 	}
 

@@ -248,12 +248,9 @@ public class ServerService{
 		for(i = 0 ; i< serverList.size(); i++) {
 			ServerImpl server = serverList.get(i);
 			
-			sshService.setHost(serverList.get(i).getIp());
-			sshService.setUser(serverList.get(i).getUser());
-			sshService.setPassword(decryptAES(serverList.get(i).getPassword()));	
 			
 			if(isServerReachable(serverList.get(i).getIp(), decryptAES(serverList.get(i).getPassword()), serverList.get(i).getUser())== true){
-				updateResult = sshService.executeCommand(LiderConstants.ServerInformation.OSQUERY_QUERY);		
+				updateResult = sshService.executeCommand(server.getIp(), server.getUser(), decryptAES(server.getPassword()), LiderConstants.ServerInformation.OSQUERY_QUERY);		
 				if (updateResult.contains("disk_total")) {
 					String[] passwordSplit = updateResult.split("\\[");
 					updateResult = "[" + passwordSplit[passwordSplit.length-1];

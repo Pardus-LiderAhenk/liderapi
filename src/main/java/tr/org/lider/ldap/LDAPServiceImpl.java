@@ -1,6 +1,7 @@
 
 package tr.org.lider.ldap;
 
+import java.io.IOException;
 import java.net.Socket;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -18,6 +19,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -47,6 +49,7 @@ import org.apache.directory.api.ldap.model.message.AddResponse;
 import org.apache.directory.api.ldap.model.message.LdapResult;
 import org.apache.directory.api.ldap.model.message.ModifyRequest;
 import org.apache.directory.api.ldap.model.message.ModifyRequestImpl;
+import org.apache.directory.api.ldap.model.message.ModifyResponse;
 import org.apache.directory.api.ldap.model.message.Response;
 import org.apache.directory.api.ldap.model.message.ResultCodeEnum;
 import org.apache.directory.api.ldap.model.message.SearchRequest;
@@ -57,6 +60,7 @@ import org.apache.directory.api.ldap.model.name.Dn;
 import org.apache.directory.ldap.client.api.LdapConnection;
 import org.apache.directory.ldap.client.api.LdapConnectionConfig;
 import org.apache.directory.ldap.client.api.LdapConnectionPool;
+import org.apache.directory.ldap.client.api.LdapNetworkConnection;
 import org.apache.directory.ldap.client.api.PoolableLdapConnectionFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -236,7 +240,7 @@ public class LDAPServiceImpl implements ILDAPService {
 		logger.debug(this.toString());
 	}
 
-	public void setParamsForConfig() throws Exception {
+	private LdapConnectionConfig configConnectionConfig() throws Exception {
 		LdapConnectionConfig lconfig = new LdapConnectionConfig();
 		lconfig.setLdapHost(configurationService.getLdapServer());
 		lconfig.setLdapPort(Integer.parseInt(configurationService.getLdapPort()));
@@ -252,6 +256,35 @@ public class LDAPServiceImpl implements ILDAPService {
 		} else {
 			lconfig.setUseSsl(false);
 		}
+		return lconfig;
+	}
+
+	/**
+	 * Opens a cn=config connection outside the shared pool. The caller closes it.
+	 *
+	 * @return bound LDAP connection with cn=config user
+	 * @throws LdapException
+	 */
+	public LdapConnection openConfigConnection() throws LdapException {
+		LdapNetworkConnection connection = null;
+		try {
+			connection = new LdapNetworkConnection(configConnectionConfig());
+			connection.bind();
+			return connection;
+		} catch (Exception e) {
+			if (connection != null) {
+				try {
+					connection.close();
+				} catch (IOException closeError) {
+					logger.debug(closeError.getMessage());
+				}
+			}
+			throw e instanceof LdapException ? (LdapException) e : new LdapException(e);
+		}
+	}
+
+	public void setParamsForConfig() throws Exception {
+		LdapConnectionConfig lconfig = configConnectionConfig();
 
 		// Create connection pool
 		PoolableLdapConnectionFactory factory = new PoolableLdapConnectionFactory(lconfig);
@@ -395,34 +428,22 @@ public class LDAPServiceImpl implements ILDAPService {
 			//throw new LdapException("adminGroups can not be deleted.");
 			return;
 		}
+		LdapEntry ldapEntry;
 		LdapConnection connection = getConnection();
 		try {
 			logger.info("Deleteting entry with DN: " + dn);
-			//updateOLCAccessRulesAfterEntryDelete(dn);
 			
-			LdapEntry ldapEntry = getEntryDetail(dn);
-			if(ldapEntry.getType().equals(DNType.USER)) {
-				List<LdapEntry> subEntries = search("member", ldapEntry.getDistinguishedName(), new String[] {"*"});
-				for (LdapEntry groupEntry : subEntries) {
-					if(groupEntry.getAttributesMultiValues().get("member").length > 1) {
-						updateEntryRemoveAttributeWithValue(groupEntry.getDistinguishedName(), "member", ldapEntry.getDistinguishedName());
-					} else {
-						deleteNodes(getOuAndOuSubTreeDetail(groupEntry.getDistinguishedName()));
-						//if there is any policy assigned to that group mark command as deleted
-						List<CommandImpl> commands = commandService.findAllByDN(groupEntry.getDistinguishedName());
-						for (CommandImpl command : commands) {
-							command.setDeleted(true);
-							commandService.updateCommand(command);
-						}
-					}
-				}
-			}
+			ldapEntry = getEntryDetail(dn);
+			// the server checks the rights of the console user here: groups and policies follow only when it accepts
 			connection.delete(new Dn(dn));
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
 			throw new LdapException(e);
 		} finally {
 			releaseConnection(connection);
+		}
+		if(ldapEntry.getType().equals(DNType.USER)) {
+			removeMemberFromGroups(ldapEntry.getDistinguishedName());
 		}
 	}
 
@@ -445,7 +466,9 @@ public class LDAPServiceImpl implements ILDAPService {
                     entry.remove(attribute, oldValue);
                 }
                 entry.add(attribute, value);
-                connection.modify(entry, ModificationOperation.REPLACE_ATTRIBUTE);
+                // send only the changed attribute: console users write their own entry with
+                // their own account, which may not write attributes such as liderPrivilege
+                connection.modify(entryDn, new DefaultModification(ModificationOperation.REPLACE_ATTRIBUTE, entry.get(attribute)));
             }
         } catch (Exception e) {
             logger.error(e.getMessage(), e);
@@ -454,6 +477,21 @@ public class LDAPServiceImpl implements ILDAPService {
             releaseConnection(connection);
         }
     }
+
+	/**
+	 * Replaces one attribute of an entry with the account of Lider, whoever is logged in, for example the
+	 * password an agent sends over its own XMPP session. The value is never logged. Throws when the entry
+	 * does not exist or the server refuses.
+	 */
+	public void replaceAttributeAsAdmin(String entryDn, String attribute, String value) throws LdapException {
+		logger.info("Replacing attribute {} of {}", attribute, entryDn);
+		LdapConnection connection = getConnectionForAdmin();
+		try {
+			connection.modify(entryDn, new DefaultModification(ModificationOperation.REPLACE_ATTRIBUTE, attribute, value));
+		} finally {
+			releaseConnection(connection);
+		}
+	}
 
 	public void updateConsoleUserPassword(String entryDn, String attribute, String value) throws LdapException {
 		logger.info("Replacing attribute " + attribute + " value ***");
@@ -491,7 +529,12 @@ public class LDAPServiceImpl implements ILDAPService {
 				ModifyRequest mr = new ModifyRequestImpl();
 				mr.setName(new Dn(entryDn));
 				mr.replace(attribute, newHostname);
-				connection.modify(mr);
+				ModifyResponse response = connection.modify(mr);
+				LdapResult ldapResult = response.getLdapResult();
+				if (!ResultCodeEnum.SUCCESS.equals(ldapResult.getResultCode())) {
+					throw new LdapException("Could not update " + attribute + " of " + entryDn + ". Result: "
+							+ ldapResult.getResultCode() + " " + ldapResult.getDiagnosticMessage());
+				}
 			}
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
@@ -1501,44 +1544,221 @@ public class LDAPServiceImpl implements ILDAPService {
 				.toString();
 	}
 
-	public void moveEntry(String sourceDN, String destinationDN) throws LdapException {
+	/**
+	 * Moves an entry inside one tree with the account of the console user, so the LDAP server checks their
+	 * rights on the source and the destination. Group memberships and access rules follow only after the
+	 * server accepted the move: nothing is changed when it refuses.
+	 *
+	 * @param treeDN root folder of the tree the caller manages
+	 * @return DN of the entry after the move
+	 */
+	public String moveEntry(String sourceDN, String destinationDN, String treeDN) throws LdapException {
 		logger.info("Moving entryDn :" + sourceDN + "  newSuperiorDn " + destinationDN);
-		LdapConnection connection = null;
-		connection = getConnection();
+		LdapName tree = parseDn(treeDN);
+		requireChangeable(parseDn(sourceDN), tree);
+		requireInTree(parseDn(destinationDN), tree);
+
+		// the names as the server knows them, not as they were written in the request
+		LdapEntry entry = readEntry(sourceDN);
+		LdapName oldDn = parseDn(entry.getDistinguishedName());
+		LdapName destination = parseDn(readEntry(destinationDN).getDistinguishedName());
+		requireChangeable(oldDn, tree);
+		requireInTree(destination, tree);
+		if (OlcAccessRelocation.isUnderOrEqual(destination, oldDn)) {
+			throw new LdapException("An entry can not be moved into itself: " + sourceDN);
+		}
+		LdapName newDn = new LdapName(destination.getRdns());
+		newDn.add(oldDn.getRdn(oldDn.size() - 1));
+
+		LdapConnection connection = getConnection();
 		try {
-			updateOLCAccessRulesAfterEntryMove(sourceDN, destinationDN);
-			//CASE 2 if moved entry is user update memberships
-			//CASE 3 if moved entry is agent update memberships
-			LdapEntry entry = getEntryDetail(sourceDN);
-			if (entry != null) {
-				
-				if(entry.getType().equals(DNType.USER)) {
-					String newUserDN = "uid=" + entry.getUid() + "," + destinationDN;
-					List<LdapEntry> subEntries = search("member", sourceDN, new String[] {"*"});
-					for (LdapEntry groupEntry : subEntries) {
-						updateEntryAddAtribute(groupEntry.getDistinguishedName(), "member", newUserDN);
-						updateEntryRemoveAttributeWithValue(groupEntry.getDistinguishedName(), "member", sourceDN);
-					}
-				} else if(entry.getType().equals(DNType.AHENK)) {
-					String newAgentDN = "cn=" + entry.getCn() + "," + destinationDN;
-					List<LdapEntry> subEntries = search("member", sourceDN, new String[] {"*"});
-					if (subEntries.size() > 0 )
-					{
-						for (LdapEntry ldapEntry : subEntries) {
-							updateEntryAddAtribute(ldapEntry.getDistinguishedName(), "member", newAgentDN);
-							updateEntryRemoveAttributeWithValue(ldapEntry.getDistinguishedName(), "member", sourceDN);
-						}
-					}
-				}
-				
-			}
-				
-			connection.move(sourceDN,destinationDN);
+			connection.move(oldDn.toString(), destination.toString());
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
 			throw new LdapException(e);
 		} finally {
 			releaseConnection(connection);
+		}
+
+		try {
+			if (entry.getType() == DNType.USER || entry.getType() == DNType.AHENK) {
+				replaceMemberInGroups(oldDn.toString(), newDn.toString());
+			}
+			if (hasAccessRules(entry)) {
+				changeOLCAccessRules(rules -> OlcAccessRelocation.afterMove(rules, oldDn, newDn, tree));
+			}
+		} catch (Exception e) {
+			logger.error("{} was moved to {} but its group memberships or access rules were not updated: {}",
+					oldDn, newDn, e.getMessage(), e);
+			throw new LdapException(e);
+		}
+		return newDn.toString();
+	}
+
+	/**
+	 * Deletes an entry and everything below it with the account of the console user. Its access rules are
+	 * removed only after it was really deleted.
+	 *
+	 * @param treeDN root folder of the tree the caller manages
+	 */
+	public void deleteTree(String dn, String treeDN) throws LdapException {
+		LdapName tree = parseDn(treeDN);
+		requireChangeable(parseDn(dn), tree);
+		LdapEntry entry = readEntry(dn);
+		LdapName deletedDn = parseDn(entry.getDistinguishedName());
+		requireChangeable(deletedDn, tree);
+
+		if (!deleteNodes(getOuAndOuSubTreeDetail(entry.getDistinguishedName()))) {
+			throw new LdapException("Entry could not be deleted: " + dn);
+		}
+		if (hasAccessRules(entry)) {
+			changeOLCAccessRules(rules -> OlcAccessRelocation.afterDelete(rules, deletedDn, tree));
+		}
+	}
+
+	private static boolean hasAccessRules(LdapEntry entry) {
+		return entry.getType() == DNType.GROUP || entry.getType() == DNType.ORGANIZATIONAL_UNIT;
+	}
+
+	private static LdapName parseDn(String dn) throws LdapException {
+		try {
+			return new LdapName(dn);
+		} catch (InvalidNameException e) {
+			throw new LdapException("Invalid DN: " + dn, e);
+		}
+	}
+
+	private static void requireInTree(LdapName dn, LdapName tree) throws LdapException {
+		if (tree.isEmpty() || !OlcAccessRelocation.isUnderOrEqual(dn, tree)) {
+			throw new LdapException(dn + " is not in " + tree);
+		}
+	}
+
+	/** root folders and the admin group, which the installed access rules name, stay where they are */
+	private void requireChangeable(LdapName dn, LdapName tree) throws LdapException {
+		requireInTree(dn, tree);
+		if (dn.size() == tree.size()
+				|| dn.equals(parseDn("cn=adminGroups," + configurationService.getUserGroupLdapBaseDn()))) {
+			throw new LdapException(dn + " can not be moved or deleted");
+		}
+	}
+
+	private LdapEntry readEntry(String dn) throws LdapException {
+		List<LdapEntry> entries = findSubEntries(dn, "(objectclass=*)", new String[] { "*" }, SearchScope.OBJECT);
+		if (entries.isEmpty()) {
+			throw new LdapException("Entry not found: " + dn);
+		}
+		return entries.get(0);
+	}
+
+	/**
+	 * Uses the account of Lider: the groups must follow an accepted move even when the console user
+	 * may not write to them.
+	 */
+	private void replaceMemberInGroups(String oldDn, String newDn) throws Exception {
+		LdapConnection connection = getConnectionForAdmin();
+		try {
+			List<Dn> groups = new ArrayList<>();
+			EntryCursor cursor = connection.search(configurationService.getLdapRootDn(),
+					"(member=" + LdapFilterUtils.escape(oldDn) + ")", SearchScope.SUBTREE, "1.1");
+			try {
+				while (cursor.next()) {
+					groups.add(cursor.get().getDn());
+				}
+			} finally {
+				cursor.close();
+			}
+			for (Dn group : groups) {
+				connection.modify(group, new DefaultModification(ModificationOperation.ADD_ATTRIBUTE, "member", newDn),
+						new DefaultModification(ModificationOperation.REMOVE_ATTRIBUTE, "member", oldDn));
+			}
+		} finally {
+			releaseConnection(connection);
+		}
+	}
+
+	/**
+	 * Takes a deleted user out of its groups. Uses the account of Lider like replaceMemberInGroups: a name left in
+	 * a group would give its rights to the next user with that name. A group can not be empty, so one without
+	 * another member is deleted and its policies are marked as deleted. The user is already gone, so a group that
+	 * fails is logged and the others go on.
+	 */
+	private void removeMemberFromGroups(String userDn) {
+		LdapConnection connection = null;
+		try {
+			connection = getConnectionForAdmin();
+			List<Entry> groups = new ArrayList<>();
+			EntryCursor cursor = connection.search(configurationService.getLdapRootDn(),
+					"(member=" + LdapFilterUtils.escape(userDn) + ")", SearchScope.SUBTREE, "member");
+			try {
+				while (cursor.next()) {
+					groups.add(cursor.get());
+				}
+			} finally {
+				cursor.close();
+			}
+			Dn adminGroup = new Dn("cn=adminGroups," + configurationService.getUserGroupLdapBaseDn());
+			for (Entry group : groups) {
+				try {
+					if (group.get("member").size() > 1) {
+						connection.modify(group.getDn(),
+								new DefaultModification(ModificationOperation.REMOVE_ATTRIBUTE, "member", userDn));
+					} else if (group.getDn().equals(adminGroup)) {
+						logger.error("{} was the last member of the admin group, which can not be deleted", userDn);
+					} else {
+						connection.delete(group.getDn());
+						for (CommandImpl command : commandService.findAllByDN(group.getDn().toString())) {
+							command.setDeleted(true);
+							commandService.updateCommand(command);
+						}
+					}
+				} catch (Exception e) {
+					logger.error("{} was deleted but could not be removed from {}: {}", userDn, group.getDn(), e.getMessage(), e);
+				}
+			}
+		} catch (Exception e) {
+			logger.error("{} was deleted but its groups could not be read: {}", userDn, e.getMessage(), e);
+		} finally {
+			if (connection != null) {
+				releaseConnection(connection);
+			}
+		}
+	}
+
+	/** Reads the access rules and sends the planned changes in one request, so they apply together or not at all. */
+	private synchronized void changeOLCAccessRules(Function<List<String>, List<Modification>> plan) throws LdapException {
+		LdapConnection connection = openConfigConnection();
+		try {
+			List<String> rules = new ArrayList<>();
+			Entry entry = connection.lookup(configOLCDN, OlcAccessHardening.ATTRIBUTE);
+			Attribute attribute = entry == null ? null : entry.get(OlcAccessHardening.ATTRIBUTE);
+			if (attribute == null) {
+				throw new LdapException("Access rules could not be read");
+			}
+			for (Value<?> value : attribute) {
+				rules.add(value.getString());
+			}
+			List<Modification> modifications = plan.apply(rules);
+			if (modifications.isEmpty()) {
+				return;
+			}
+			logger.info("Changing olcAccess rules: {}. Previous rules: {}", modifications, rules);
+			ModifyRequest request = new ModifyRequestImpl();
+			request.setName(new Dn(configOLCDN));
+			for (Modification modification : modifications) {
+				request.addModification(modification);
+			}
+			LdapResult result = connection.modify(request).getLdapResult();
+			if (result.getResultCode() != ResultCodeEnum.SUCCESS) {
+				throw new LdapException("Access rules could not be changed: " + result.getResultCode() + " "
+						+ result.getDiagnosticMessage());
+			}
+		} finally {
+			try {
+				connection.close();
+			} catch (IOException e) {
+				logger.debug(e.getMessage());
+			}
 		}
 	}
 
@@ -1569,6 +1789,7 @@ public class LDAPServiceImpl implements ILDAPService {
 					deleteEntry(entry.getDistinguishedName());
 				} catch (LdapException e) {
 					e.printStackTrace();
+					return false;
 				}
 				return true;
 			}
@@ -2240,300 +2461,6 @@ public class LDAPServiceImpl implements ILDAPService {
 			}
 		} catch (Exception e) {
 			logger.error(e.getMessage());
-		}
-	}
-
-	//if an entry is deleted check if that entry exists in olcAccess rules
-	//if exists update olcAccess rules
-	public void updateOLCAccessRulesAfterEntryDelete(String deletedDN) {
-		try {
-			//if deletedDN is a userGroups delete all rules of that group
-			LdapEntry entry = getEntryDetail(deletedDN);
-			if(entry.getType() == DNType.GROUP) {
-				//check if deleted entry is a userGroups
-				if(deletedDN.contains(configurationService.getUserGroupLdapBaseDn())) {
-
-					List<OLCAccessRule> existingRules = getAllOLCAccessRulesByDN(deletedDN);
-					if(existingRules != null && existingRules.size()> 0) {
-						while(true) {
-							deleteOLCAccessRule(existingRules.get(0));
-							existingRules = getAllOLCAccessRulesByDN(deletedDN);
-							if(existingRules.size() == 0) {
-								break;
-							}
-						}
-						return;
-					}
-				}
-			} else if(entry.getType() == DNType.ORGANIZATIONAL_UNIT) {
-				//check assigned DN part if there is a user group parent deleted
-				if(deletedDN.contains(configurationService.getUserGroupLdapBaseDn())) {
-					List<OLCAccessRule> existingRules = getAllOLCAccessRules();
-
-					//if assigned DN's parent is deleted, delete all assigned DNs which is child of that deletedDN
-
-					while(true) {
-						Boolean deletedAllChild = true;
-						for (int i = 0; i < existingRules.size(); i++) {
-							if(existingRules.get(i).getAssignedDN().contains(deletedDN)) {
-								deleteOLCAccessRule(existingRules.get(i));
-								deletedAllChild = false;
-								break;
-							}
-						}
-						if(deletedAllChild) {
-							break;
-						}
-						existingRules = getAllOLCAccessRules();
-					}
-
-					//clean access dn part
-
-					//delete all child rules of dn 
-					while(true) {
-						Boolean deletedAllChild = true;
-						for (int i = 0; i < existingRules.size(); i++) {
-							if(existingRules.get(i).getAccessDN().contains(deletedDN)) {
-								deleteOLCAccessRule(existingRules.get(i));
-								deletedAllChild = false;
-								break;
-							}
-						}
-						if(deletedAllChild) {
-							break;
-						}
-						existingRules = getAllOLCAccessRules();
-
-					}
-
-					//delete if dn has any father with access type dn.base without any children
-					//find all parent DNs
-					LdapName dn = new LdapName(deletedDN);
-					List<String> listOfParentDN = new ArrayList<>();
-
-					if(!isParentGroupDN(deletedDN)) {
-						//find all parent DNs
-						for (int i = 1; i <= dn.size(); i++) {
-							String parentDN = "";
-							for (int j = dn.size()-i; j >= 0; j--) {
-								parentDN += dn.get(j) + ',';
-							}
-							parentDN = parentDN.substring(0,parentDN.length()-1);
-							if(isParentGroupDN(parentDN)) {
-								break;
-							}
-							listOfParentDN.add(parentDN);
-						}
-					}
-					existingRules = getAllOLCAccessRules();
-					Boolean foundFatherSubtreeAccessType = false;
-					for (int i = 0; i < listOfParentDN.size(); i++) {
-						for (int j = 0; j < existingRules.size(); j++) {
-							if(listOfParentDN.get(i).equals(existingRules.get(j).getAccessDN())) {
-								//delete rule itself
-								if(existingRules.get(j).getAccessDNType().equals("dn.subtree")) {
-									foundFatherSubtreeAccessType = true;
-									break;
-								} else {
-									//if has child
-									for (int k = 0; k < existingRules.size(); k++) {
-										if((existingRules.get(k).getAccessDN().length() > existingRules.get(j).getAccessDN().length())
-												&& (existingRules.get(k).getAccessDN().contains(existingRules.get(j).getAccessDN()))) {
-											foundFatherSubtreeAccessType = true;
-											break;
-										}
-									}
-									if(foundFatherSubtreeAccessType == false) {
-										deleteOLCAccessRule(existingRules.get(j));
-										break;
-									}
-								}
-							}
-						}
-						if(foundFatherSubtreeAccessType) {
-							break;
-						}
-						existingRules = getAllOLCAccessRules();
-					}
-				} else {
-					List<OLCAccessRule> existingRules = getAllOLCAccessRules();
-
-					//clean access dn part
-					//delete all child rules of dn 
-					while(true) {
-						Boolean deletedAllChild = true;
-						for (int i = 0; i < existingRules.size(); i++) {
-							if(existingRules.get(i).getAccessDN().contains(deletedDN)) {
-								deleteOLCAccessRule(existingRules.get(i));
-								deletedAllChild = false;
-								break;
-							}
-						}
-						if(deletedAllChild) {
-							break;
-						}
-						existingRules = getAllOLCAccessRules();
-					}
-
-					//delete if dn has any father with access type dn.base without any children
-					//find all parent DNs
-					LdapName dn = new LdapName(deletedDN);
-					List<String> listOfParentDN = new ArrayList<>();
-
-					if(!isParentGroupDN(deletedDN)) {
-						//find all parent DNs
-						for (int i = 1; i <= dn.size(); i++) {
-							String parentDN = "";
-							for (int j = dn.size()-i; j >= 0; j--) {
-								parentDN += dn.get(j) + ',';
-							}
-							parentDN = parentDN.substring(0,parentDN.length()-1);
-							if(isParentGroupDN(parentDN)) {
-								break;
-							}
-							listOfParentDN.add(parentDN);
-						}
-					}
-					existingRules = getAllOLCAccessRules();
-					Boolean foundFatherSubtreeAccessType = false;
-					for (int i = 0; i < listOfParentDN.size(); i++) {
-						for (int j = 0; j < existingRules.size(); j++) {
-							if(listOfParentDN.get(i).equals(existingRules.get(j).getAccessDN())) {
-								//delete rule itself
-								if(existingRules.get(j).getAccessDNType().equals("dn.subtree")) {
-									foundFatherSubtreeAccessType = true;
-									break;
-								} else {
-									//if has child
-									for (int k = 0; k < existingRules.size(); k++) {
-										if((existingRules.get(k).getAccessDN().length() > existingRules.get(j).getAccessDN().length())
-												&& (existingRules.get(k).getAccessDN().contains(existingRules.get(j).getAccessDN()))) {
-											foundFatherSubtreeAccessType = true;
-											break;
-										}
-									}
-									if(foundFatherSubtreeAccessType == false) {
-										deleteOLCAccessRule(existingRules.get(j));
-										break;
-									}
-								}
-							}
-						}
-						if(foundFatherSubtreeAccessType) {
-							break;
-						}
-						existingRules = getAllOLCAccessRules();
-
-					}
-				}
-			}
-		} catch (LdapException e) {
-			logger.error("Error occured while updating rules after deleting entry");
-		} catch (InvalidNameException e) {
-			logger.error("Invalid dn: " + deletedDN);
-		}
-	}
-
-	//if an entry is moved check if that entry exists in olcAccess rules
-	//if exists update olcAccess rules
-	public void updateOLCAccessRulesAfterEntryMove(String sourceDN, String destinationDN) {
-		try {
-			//if deletedDN is a userGroups delete all rules of that group
-			LdapEntry entry = getEntryDetail(sourceDN);
-			if(entry.getType() == DNType.GROUP) {
-				//check if deleted entry is a userGroups
-				if(sourceDN.contains(configurationService.getUserGroupLdapBaseDn())) {
-					List<OLCAccessRule> existingRulesTemp = getAllOLCAccessRulesByDN(sourceDN);
-					//delete all rules with that assingDN
-					List<OLCAccessRule> existingRules = getAllOLCAccessRulesByDN(sourceDN);
-					if(existingRules != null && existingRules.size()> 0) {
-						while(true) {
-							logger.info(" DN will be deleted after move" + existingRules.get(0));
-							deleteOLCAccessRule(existingRules.get(0));
-							existingRules = getAllOLCAccessRulesByDN(sourceDN);
-							if(existingRules.size() == 0) {
-								break;
-							}
-						}
-						return;
-					}
-					LdapName dn = new LdapName(sourceDN);
-					String newDN = dn.get(dn.size() -1 ) + "," + destinationDN;
-					for (int i = 0; i < existingRulesTemp.size(); i++) {
-						//get new dn after move
-						existingRules.get(i).setAssignedDN(newDN);
-						existingRules.get(i).setOrder(3);
-						//add new rule to LDAP 
-						saveOLCRulesToConfig(existingRules.get(i));
-						logger.info("new DN will be added to olc" + newDN);
-					}
-				}
-			} else if(entry.getType() == DNType.ORGANIZATIONAL_UNIT) {
-				//check assigned DN part if there is a user group parent deleted
-				if(sourceDN.contains(configurationService.getUserGroupLdapBaseDn())) {
-					LdapName dn = new LdapName(sourceDN);
-					String newDN = dn.get(dn.size() -1 ) + "," + destinationDN;
-					List<OLCAccessRule> existingRules = getAllOLCAccessRules();
-
-					List<OLCAccessRule> rulesWillBeUpdated = new ArrayList<>();
-
-					if(existingRules != null && existingRules.size()> 0) {
-						//first delete all rules containing source dn in their assigned dn part
-						while(true) {
-							logger.info(" DN will be deleted after move" + existingRules.get(0));
-							Boolean deletedAllContainingRules = true;
-							for (int i = 0; i < existingRules.size(); i++) {
-								if(existingRules.get(i).getAssignedDN().contains(sourceDN)) {
-									rulesWillBeUpdated.add(existingRules.get(i));
-									System.err.println("deleting for move : " + existingRules.get(i).getOLCRuleString());
-									deleteOLCAccessRule(existingRules.get(i));
-									deletedAllContainingRules = false;
-									break;
-								}
-							}
-
-							if(deletedAllContainingRules) {
-								break;
-							}
-							existingRules = getAllOLCAccessRules();
-						}
-						//after delete operation add these rules with updated DNs
-						for (int i = 0; i < rulesWillBeUpdated.size(); i++) {
-							OLCAccessRule r = rulesWillBeUpdated.get(i);
-							r.setAssignedDN(r.getAssignedDN().replace(sourceDN, newDN));
-							System.err.println(r.getAssignedDN());
-							r.setOrder(3);
-							System.err.println("adding for move : " + r.getOLCRuleString());
-							saveOLCRulesToConfig(r);
-						}
-					}
-				} else {
-					//after assigned DN parts are updated now update Access DN parts
-					//first check if sourceDN or children of source DN has any child Rule
-					List<OLCAccessRule> existingRules = getAllOLCAccessRules();
-					List<OLCAccessRule> newRulesForAddingToDestination = new ArrayList<>();
-					LdapName dn = new LdapName(sourceDN);
-					String newDN = dn.get(dn.size() -1 ) + "," + destinationDN;
-					for (OLCAccessRule olcAccessRule : existingRules) {
-						if(olcAccessRule.getAccessDNType().equals("dn.subtree")
-								&& olcAccessRule.getAccessDN().length() >= sourceDN.length()
-								&& olcAccessRule.getAccessDN().contains(sourceDN)) {
-							newRulesForAddingToDestination.add(olcAccessRule);
-						}
-					}
-
-					updateOLCAccessRulesAfterEntryDelete(sourceDN);
-
-					for (OLCAccessRule rule : newRulesForAddingToDestination) {
-						rule.setAccessDN(rule.getAccessDN().replace(sourceDN, newDN));
-						addOLCAccessRule(rule);
-					}
-				}
-			}
-		} catch (LdapException e) {
-			logger.error("Error occured while updating rules after deleting entry");
-		} catch (InvalidNameException e) {
-			logger.error("Invalid dn: " + sourceDN);
 		}
 	}
 

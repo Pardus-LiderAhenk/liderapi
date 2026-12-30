@@ -109,7 +109,8 @@ public class OperationLogController {
 				.status(HttpStatus.OK)
 				.body(logService.getSelectedLogById(id));
 	}
-	
+
+	@Secured({RoleConstants.ROLE_ADMIN, RoleConstants.ROLE_OPERATION_LOG })
 	@Operation(summary = "Exports filtered operation logs list to excel.", description = "", tags = { "operation-log" })
 	@ApiResponses(value = { 
       	  @ApiResponse(responseCode = "200", description = "Created excel file successfully.",

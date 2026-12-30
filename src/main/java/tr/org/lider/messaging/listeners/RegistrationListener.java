@@ -42,6 +42,7 @@ import tr.org.lider.messaging.subscribers.IPAddressRegistrationSubscriberImpl;
 import tr.org.lider.messaging.subscribers.IRegistrationSubscriber;
 import tr.org.lider.models.RegistrationTemplateType;
 import tr.org.lider.services.ConfigurationService;
+import tr.org.lider.utils.SensitiveDataMasker;
 
 
 /**
@@ -117,7 +118,7 @@ public class RegistrationListener implements StanzaListener, StanzaFilter {
 			if (packet instanceof Message) {
 
 				msg = (Message) packet;
-				logger.info("Register message received from => {}, body => {}", msg.getFrom(), msg.getBody());
+				logger.info("Register message received from => {}, body => {}", msg.getFrom(), SensitiveDataMasker.mask(msg.getBody()));
 
 				// Construct message
 				ObjectMapper mapper = new ObjectMapper();

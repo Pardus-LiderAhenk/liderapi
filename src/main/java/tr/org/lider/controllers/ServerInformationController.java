@@ -48,11 +48,8 @@ public class ServerInformationController {
             @RequestParam (value = "username", required = true) String username){
 		
 		try {
-			sshService.setHost(hostname);
-	    	sshService.setUser(username);
-	    	sshService.setPassword(password);
 	    	
-			String result = sshService.executeCommand(LiderConstants.ServerInformation.OSQUERY_QUERY);
+			String result = sshService.executeCommand(hostname, username, password, LiderConstants.ServerInformation.OSQUERY_QUERY);
 			HashMap<Object, Object> serverInformationValue = new HashMap<>();
 			
 			return ResponseEntity

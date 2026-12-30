@@ -49,6 +49,7 @@ public class ConfigParams {
 	// User configuration
 	private String userLdapBaseDn;
 	private String userLdapUidAttribute;
+	// private String userFromADForLogin;
 	private String userLdapPrivilegeAttribute;
 	private String userLdapObjectClasses;
 	private Boolean userAuthorizationEnabled;
@@ -132,6 +133,8 @@ public class ConfigParams {
 	private Boolean adUseSSL;
 	private Boolean adUseTLS;
 	private Boolean adAllowSelfSignedCert;
+	/** CA certificates (PEM) the certificate of AD is verified with; empty: as before (see AdTlsSettings) */
+	private String adCaCertificate;
 	private Boolean allowDynamicDNSUpdate;
 	
 	//other settings
@@ -870,6 +873,14 @@ public class ConfigParams {
 		this.adAllowSelfSignedCert = adAllowSelfSignedCert;
 	}
 
+	public String getAdCaCertificate() {
+		return adCaCertificate;
+	}
+
+	public void setAdCaCertificate(String adCaCertificate) {
+		this.adCaCertificate = adCaCertificate;
+	}
+
 	public Boolean getAllowDynamicDNSUpdate() {
 		if(this.allowDynamicDNSUpdate == null)
 			return true;
@@ -931,6 +942,14 @@ public class ConfigParams {
 	public Boolean getAllowVNCConnectionWithoutPermission() {
 		return allowVNCConnectionWithoutPermission;
 	}
+
+	// public String getUserFromADForLogin() {
+	// 	return userFromADForLogin;
+	// }
+
+	// public void setUserFromADForLogin(String userFromADForLogin) {
+	// 	this.userFromADForLogin = userFromADForLogin;
+	// }
 
 	public void setAllowVNCConnectionWithoutPermission(Boolean allowVNCConnectionWithoutPermission) {
 		this.allowVNCConnectionWithoutPermission = allowVNCConnectionWithoutPermission;

@@ -16,6 +16,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import tr.org.lider.messaging.messages.PolicyStatusMessageImpl;
 import tr.org.lider.messaging.subscribers.IPolicyStatusSubscriber;
+import tr.org.lider.utils.SensitiveDataMasker;
 
 /**
  * Listens to policy status messages
@@ -55,7 +56,7 @@ public class PolicyStatusListener implements StanzaListener, StanzaFilter {
 
 				Message msg = (Message) packet;
 				logger.info("Policy status update message received from => {}, body => {}", msg.getFrom(),
-						msg.getBody());
+						SensitiveDataMasker.mask(msg.getBody()));
 
 				ObjectMapper mapper = new ObjectMapper();
 				mapper.setDateFormat(new SimpleDateFormat("dd-MM-yyyy HH:mm"));

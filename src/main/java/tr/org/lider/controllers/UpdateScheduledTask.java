@@ -46,6 +46,9 @@ public class UpdateScheduledTask {
 		
 		logger.info("Request received. URL: '/api/lider/scheduled-task/update'");
 		ResponseEntity<?> response = scheduledTaskService.updateScheduledTask(id, cronExpression);
+		if (!response.getStatusCode().is2xxSuccessful()) {
+			return response;
+		}
 		return ResponseEntity
 				.status(HttpStatus.OK)
 				.body(response);
@@ -61,6 +64,9 @@ public class UpdateScheduledTask {
 		
 		logger.info("Request received. URL: '/api/lider/scheduled-task/cancel'");
 		ResponseEntity<?> response = scheduledTaskService.cancelScheduledTask(id);
+		if (!response.getStatusCode().is2xxSuccessful()) {
+			return response;
+		}
 		return ResponseEntity
 				.status(HttpStatus.OK)
 				.body(response);

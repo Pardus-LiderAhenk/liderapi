@@ -13,7 +13,8 @@ import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerCo
 public class WsConfig implements WebSocketMessageBrokerConfigurer {
 
 
-	@Value("${ws.allowed.origins:*}")
+	// Old key first, so existing installations keep their value. Then the shared CORS key. Then *.
+	@Value("${ws.allowed.origins:${lider.cors.allowed-origins:*}}")
 	private String[] allowedOrigins;
 
 	private final WsJwtChannelInterceptor wsJwtChannelInterceptor;

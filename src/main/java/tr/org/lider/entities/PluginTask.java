@@ -156,10 +156,14 @@ public class PluginTask implements Serializable {
 		this.state = state;
 	}
 	
+	/**
+	 * Used only for logs, so secrets in the parameters are masked. The
+	 * message sent to agents is created by TaskImpl.
+	 */
 	@Override
 	public String toString() {
 		try {
-	        return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(this);
+	        return tr.org.lider.utils.SensitiveDataMasker.mask(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(this));
 	    } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
 	        e.printStackTrace();
 	    }

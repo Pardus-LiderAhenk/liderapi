@@ -173,8 +173,7 @@ public class ComputerGroupsController {
 	public ResponseEntity<Boolean>  deleteEntry(@PathVariable String dn) {
 		try {
 			if(dn != configurationService.getAgentLdapBaseDn()) {
-				ldapService.updateOLCAccessRulesAfterEntryDelete(dn);
-				ldapService.deleteNodes(ldapService.getOuAndOuSubTreeDetail(dn));
+				ldapService.deleteTree(dn, configurationService.getAhenkGroupLdapBaseDn());
 				
 				Map<String, Object> requestData = new HashMap<String, Object>();
 				requestData.put("dn",dn);
@@ -555,7 +554,7 @@ public class ComputerGroupsController {
 	public ResponseEntity<Boolean>  moveEntry(@RequestParam(value="sourceDN", required=true) String sourceDN,
 			@RequestParam(value="destinationDN", required=true) String destinationDN) {
 		try {
-			ldapService.moveEntry(sourceDN, destinationDN);
+			ldapService.moveEntry(sourceDN, destinationDN, configurationService.getAhenkGroupLdapBaseDn());
 			
 		} catch (Exception e) {
 			e.printStackTrace();

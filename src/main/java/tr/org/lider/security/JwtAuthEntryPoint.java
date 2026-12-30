@@ -45,10 +45,9 @@ public class JwtAuthEntryPoint implements AuthenticationEntryPoint {
                     response.sendError(HttpStatus.BAD_REQUEST.value(), "JWT token error. UnsupportedJwtException occured");
                 } else if(reason.equals("IllegalArgumentException")) {
                     response.sendError(HttpStatus.BAD_REQUEST.value(), "JWT token error. IllegalArgumentException occured");
-                } else if(reason.equals("LockedException")) {
-                    response.sendError(HttpStatus.LOCKED.value(), "User is locked. LockedException occured");
-                } else if(reason.equals("UsernameNotFoundException")) {
-                    response.sendError(HttpStatus.NOT_FOUND.value(), "Username or password is wrong. UsernameNotFoundException occured");
+                } else if(reason.equals("LockedException") || reason.equals("UsernameNotFoundException")) {
+                    response.setHeader("reason", "");
+                    response.sendError(HttpStatus.UNAUTHORIZED.value(), "Unauthorized");
                 } else if(reason.equals("AccessDeniedException")) {
                     response.sendError(HttpStatus.PRECONDITION_REQUIRED.value(), "User is not on street officer");
                 } else {

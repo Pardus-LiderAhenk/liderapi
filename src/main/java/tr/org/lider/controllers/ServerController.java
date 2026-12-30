@@ -65,9 +65,6 @@ public class ServerController {
 			    content = @Content(schema = @Schema(implementation = String.class)))})	
 	@PostMapping(value = "/add", produces = MediaType.APPLICATION_JSON_VALUE)
 	public ResponseEntity<ServerImpl> serverAdd(@RequestBody ServerImpl server) throws Exception{
-		sshService.setHost(server.getIp());
-		sshService.setUser(server.getUser());
-		sshService.setPassword(server.getPassword());
 		HttpHeaders headers = new HttpHeaders();
 		
 		String log =  "Server with IP "+ server.getIp() + " has been added";
@@ -76,7 +73,7 @@ public class ServerController {
 			if(serverService.isServerReachable(server.getIp(), server.getPassword(), server.getUser())== true) {
 				server.setStatus(true);
 	            //serverService.add(server);
-	            String result = sshService.executeCommand(LiderConstants.ServerInformation.OSQUERY_QUERY);
+	            String result = sshService.executeCommand(server.getIp(), server.getUser(), server.getPassword(), LiderConstants.ServerInformation.OSQUERY_QUERY);
 	            if(!result.contains("disk_total")) {
 	            	
 	            	return ResponseEntity

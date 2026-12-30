@@ -16,9 +16,7 @@ import java.util.Set;
 
 import jakarta.annotation.PreDestroy;
 import javax.net.ssl.KeyManager;
-import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509KeyManager;
-import javax.net.ssl.X509TrustManager;
 
 import org.apache.commons.pool.impl.GenericObjectPool;
 import org.apache.directory.api.ldap.model.cursor.EntryCursor;
@@ -78,6 +76,20 @@ public class AdService implements ILDAPService{
 	
 	private LdapConnectionPool pool;
 
+	/** Result of the connection check of the AD settings */
+	public enum AdCheck {
+		CONNECTED,
+		/** AD refused the user or password */
+		WRONG_CREDENTIALS,
+		/** the certificate of AD was refused: no password was sent */
+		CERTIFICATE_REFUSED,
+		/** no connection for another reason */
+		FAILED
+	}
+
+	/** How long the connection check waits for AD */
+	private static final long CHECK_TIMEOUT_MILLIS = 15000;
+
 	@Override
 	public LdapConnection getConnection() throws LdapException {
 		LdapConnection connection = null;
@@ -101,6 +113,11 @@ public class AdService implements ILDAPService{
 	}
 
 	public void setParams(String host,String port, String userName, String password, Boolean useSSL, Boolean allowSelfSignedCert, Boolean useTLS) throws Exception {
+		setParams(host, port, userName, password, AdTlsSettings.of(configurationService.getAdCaCertificate(),
+				configurationService.getAdHostName(), host, useSSL, useTLS, allowSelfSignedCert));
+	}
+
+	private void setParams(String host, String port, String userName, String password, AdTlsSettings tls) throws Exception {
 		LdapConnectionConfig lconfig = new LdapConnectionConfig();
 		lconfig.setLdapHost(host);
 		lconfig.setLdapPort(Integer.parseInt(port));
@@ -112,22 +129,8 @@ public class AdService implements ILDAPService{
 			lconfig.setCredentials(password);
 		}
 
-		if (useSSL) {
-			lconfig.setUseSsl(true);
-			if (allowSelfSignedCert) {
-				lconfig.setKeyManagers(createCustomKeyManagers());
-				lconfig.setTrustManagers(createCustomTrustManager());
-			}
-		} else {
-			lconfig.setUseSsl(false);
-		}
-		
-		if (allowSelfSignedCert) {
-			lconfig.setKeyManagers(createCustomKeyManagers());
-			lconfig.setTrustManagers(createCustomTrustManager());
-		}
-
-		lconfig.setUseTls(useTLS);
+		applyTls(lconfig, tls);
+		tls.logOnChange();
 		// Create connection pool
 		PoolableLdapConnectionFactory factory = new PoolableLdapConnectionFactory(lconfig);
 		pool = new LdapConnectionPool(factory);
@@ -440,7 +443,6 @@ public class AdService implements ILDAPService{
 				requestAttributeSet.addAll(Arrays.asList(returningAttributes));
 			}
 			req.addAttributes(requestAttributeSet.toArray(new String[requestAttributeSet.size()]));
-			req.addAttributes("+");
 			// Construct filter expression
 			String searchFilterStr = "(&";
 			for (LdapSearchFilterAttribute filterAttr : filterAttributes) {
@@ -487,23 +489,7 @@ public class AdService implements ILDAPService{
 
 					for (Iterator iterator = entry.getAttributes().iterator(); iterator.hasNext();) {
 						Attribute attr = (Attribute) iterator.next();
-						String attrName= attr.getUpId();
-						if(attr !=null && attr.get()!=null) {
-							String value=attr.get().getString();
-							if(attr.size() > 1) {
-								Iterator<Value<?>> iter2 = entry.get(attrName).iterator();
-								String [] values = new String[attr.size()];
-								int counter = 0;
-								while (iter2.hasNext()) {
-									value = iter2.next().getValue().toString();
-									values[counter++] = value;
-								}
-								attributesMultiValues.put(attrName, values);
-							} else {
-								attrs.put(attrName, value);
-								attributesMultiValues.put(attrName, new String[] {value});
-							}
-						}
+						addAttributeValues(attr, attrs, attributesMultiValues);
 					}
 
 					LdapEntry ldapEntry= new LdapEntry(entry.getDn().toString(), attrs,attributesMultiValues, priviliges,convertObjectClass2DNType(entry.get("objectClass")));
@@ -564,7 +550,6 @@ public class AdService implements ILDAPService{
 			}
 
 			//	request.addAttributes("*");
-			request.addAttributes("+");
 
 			SearchCursor searchCursor = connection.search(request);
 
@@ -578,22 +563,7 @@ public class AdService implements ILDAPService{
 
 					for (Iterator iterator = entry.getAttributes().iterator(); iterator.hasNext();) {
 						Attribute attr = (Attribute) iterator.next();
-						String attrName= attr.getUpId();
-						String value=attr.get().getString();
-
-						if(attr.size() > 1) {
-							Iterator<Value<?>> iter2 = entry.get(attrName).iterator();
-							String [] values = new String[attr.size()];
-							int counter = 0;
-							while (iter2.hasNext()) {
-								value = iter2.next().getValue().toString();
-								values[counter++] = value;
-							}
-							attributesMultiValues.put(attrName, values);
-						} else {
-							attrs.put(attrName, value);
-							attributesMultiValues.put(attrName, new String[] {value});
-						}
+						addAttributeValues(attr, attrs, attributesMultiValues);
 					}
 					LdapEntry ldapEntry= new LdapEntry(entry.getDn().toString(), attrs,attributesMultiValues, null,convertObjectClass2DNType(entry.get("objectClass")));
 					result.add(ldapEntry);
@@ -607,6 +577,39 @@ public class AdService implements ILDAPService{
 			releaseConnection(connection);
 		}
 		return result;
+	}
+
+	private void addAttributeValues(Attribute attr, Map<String, String> attrs, Map<String, String[]> attributesMultiValues) {
+		if (attr == null || attr.size() == 0) {
+			return;
+		}
+
+		String attrName = attr.getUpId();
+		if (attrName == null || attrName.isEmpty()) {
+			attrName = attr.getId();
+		}
+		if (attrName == null || attrName.isEmpty()) {
+			return;
+		}
+
+		List<String> values = new ArrayList<String>();
+		Iterator<Value<?>> iter = attr.iterator();
+		while (iter.hasNext()) {
+			Value<?> attrValue = iter.next();
+			if (attrValue != null && attrValue.getValue() != null) {
+				values.add(attrValue.getValue().toString());
+			}
+		}
+
+		if (values.isEmpty()) {
+			return;
+		}
+
+		String[] valueArray = values.toArray(new String[values.size()]);
+		attributesMultiValues.put(attrName, valueArray);
+		if (valueArray.length == 1) {
+			attrs.put(attrName, valueArray[0]);
+		}
 	}
 	
 	/**
@@ -752,18 +755,12 @@ public class AdService implements ILDAPService{
 		return bypassKeyManagers;
 	}
 	
-	private TrustManager createCustomTrustManager() {
-		return new X509TrustManager() {
-			public X509Certificate[] getAcceptedIssuers() {
-				return new X509Certificate[0];
-			}
-
-			public void checkClientTrusted(X509Certificate[] chain, String authType) {
-			}
-
-			public void checkServerTrusted(X509Certificate[] chain, String authType) {
-			}
-		};
+	/** SSL or StartTLS and the trust of tls; no client certificate when any certificate is trusted, as before */
+	private void applyTls(LdapConnectionConfig config, AdTlsSettings tls) {
+		tls.applyTo(config);
+		if (tls.mode() == AdTlsSettings.Mode.TRUST_ALL) {
+			config.setKeyManagers(createCustomKeyManagers());
+		}
 	}
 	
 	@PreDestroy
@@ -932,6 +929,42 @@ public class AdService implements ILDAPService{
 				}
 			}
 		return false;
+	}
+
+	/**
+	 * Binds to AD at adIpAddress:adPort as adAdminUserFullDN with the TLS of tls, for the connection check of the
+	 * AD settings; nothing stays open. A refused certificate ends the connection before the password is sent.
+	 */
+	public AdCheck check(String adIpAddress, String adPort, String adAdminUserFullDN, String adAdminPassword,
+			AdTlsSettings tls) {
+		LdapConnectionConfig config = new LdapConnectionConfig();
+		config.setLdapHost(adIpAddress);
+		config.setLdapPort(Integer.parseInt(adPort));
+		applyTls(config, tls);
+		LdapNetworkConnection connection = new LdapNetworkConnection(config);
+		connection.setTimeOut(CHECK_TIMEOUT_MILLIS);
+		try {
+			connection.bind(adAdminUserFullDN, adAdminPassword);
+			return AdCheck.CONNECTED;
+		} catch (LdapAuthenticationException e) {
+			logger.error("AD refused the credentials of {}: {}", adAdminUserFullDN, e.getMessage());
+			return AdCheck.WRONG_CREDENTIALS;
+		} catch (LdapException | RuntimeException e) {
+			if (tls.refusal() != null) {
+				return AdCheck.CERTIFICATE_REFUSED;
+			}
+			logger.error("Could not connect to AD at {}:{} ({}): {}", adIpAddress, adPort, tls.mode(), e.getMessage());
+			return AdCheck.FAILED;
+		} finally {
+			try {
+				if (connection.isAuthenticated()) {
+					connection.unBind();
+				}
+				connection.close();
+			} catch (Exception e) {
+				logger.debug("AD connection of the check could not be closed: {}", e.getMessage());
+			}
+		}
 	}
 
 	public boolean authenticate(String adIpAddress, String adPort, String adAdminUserFullDN, String adAdminPassword) {

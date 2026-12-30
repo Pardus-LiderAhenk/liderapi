@@ -1,5 +1,6 @@
 package tr.org.lider.controllers;
 
+import java.security.cert.CertificateException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +47,7 @@ import tr.org.lider.messaging.enums.SettingsPasswordType;
 import tr.org.lider.models.ConfigParams;
 import tr.org.lider.security.CustomPasswordEncoder;
 import tr.org.lider.services.AuthenticationService;
+import tr.org.lider.services.AdTlsSettings;
 import tr.org.lider.services.ConfigurationService;
 import tr.org.lider.services.OperationLogService;
 import tr.org.lider.services.RoleService;
@@ -130,6 +132,17 @@ public class SettingsController {
 	@PostMapping(value = "/update/ldap", produces = MediaType.APPLICATION_JSON_VALUE)
 	public ResponseEntity<ConfigParams>  updateLdapSettings(ConfigParams settingsDTO) {
 
+		// CA certificate of AD: absent keeps it (a form of before), empty removes it, else it must be certificates
+		String adCaCertificate = settingsDTO.getAdCaCertificate();
+		if (adCaCertificate != null && !adCaCertificate.isBlank()) {
+			try {
+				AdTlsSettings.certificates(adCaCertificate);
+			} catch (CertificateException e) {
+				logger.warn("CA certificate of AD is refused, the settings are not saved: {}", e.getMessage());
+				return ResponseEntity.status(HttpStatus.BAD_REQUEST).build();
+			}
+		}
+
 		ConfigParams configParams = configurationService.getConfigParams();
 		configParams.setLdapServer(settingsDTO.getLdapServer());
 		configParams.setLdapPort(settingsDTO.getLdapPort());
@@ -139,11 +152,18 @@ public class SettingsController {
 		configParams.setAdDomainName(settingsDTO.getAdDomainName());
 		configParams.setAdAdminUserName(settingsDTO.getAdAdminUserName());
 		configParams.setAdAdminUserFullDN(settingsDTO.getAdAdminUserFullDN());
-		configParams.setAdAdminPassword(settingsDTO.getAdAdminPassword());
+		// the settings page gets no AD password: an empty one (or "null" from the console of before) keeps it
+		String adAdminPassword = settingsDTO.getAdAdminPassword();
+		if (adAdminPassword != null && !adAdminPassword.isBlank() && !"null".equals(adAdminPassword)) {
+			configParams.setAdAdminPassword(adAdminPassword);
+		}
 		configParams.setAdHostName(settingsDTO.getAdHostName());
 		configParams.setAdUseSSL(settingsDTO.getAdUseSSL());
 		configParams.setAdUseTLS(settingsDTO.getAdUseTLS());
 		configParams.setAdAllowSelfSignedCert(settingsDTO.getAdAllowSelfSignedCert());
+		if (adCaCertificate != null) {
+			configParams.setAdCaCertificate(adCaCertificate.isBlank() ? null : adCaCertificate.trim() + "\n");
+		}
 		
 		Map<String, Object> requestData = new HashMap<String, Object>();
 		requestData.put("ldapServer",configParams.getLdapServer());
@@ -159,6 +179,7 @@ public class SettingsController {
 		requestData.put("adUseSSL",configParams.getAdUseSSL());
 		requestData.put("adUseTLS",configParams.getAdUseTLS());
 		requestData.put("adAllowSelfSignedCert",configParams.getAdAllowSelfSignedCert());
+		requestData.put("adCaCertificateGiven", configParams.getAdCaCertificate() != null);
 
 		ObjectMapper dataMapper = new ObjectMapper();
 		String jsonString = null ;
@@ -177,7 +198,7 @@ public class SettingsController {
 		
 		return ResponseEntity
 				.status(HttpStatus.OK)
-				.body(configurationService.updateConfigParams(configParams));
+				.body(configurationService.withoutPasswords(configurationService.updateConfigParams(configParams)));
 	}
 	
 	@Operation(summary = "Updated settings password", description = "", tags = { "settings" })
@@ -436,7 +457,7 @@ public class SettingsController {
 		
 		return ResponseEntity
 				.status(HttpStatus.OK)
-				.body(updatedParams);
+				.body(configurationService.withoutPasswords(updatedParams));
 				
 	}
 
@@ -481,7 +502,7 @@ public class SettingsController {
 		
 		return ResponseEntity
 				.status(HttpStatus.OK)
-				.body(configurationService.updateConfigParams(configParams));
+				.body(configurationService.withoutPasswords(configurationService.updateConfigParams(configParams)));
 	}
 
 	@Operation(summary = "Update email settings", description = "", tags = { "settings" })
@@ -523,7 +544,7 @@ public class SettingsController {
 		
 		return ResponseEntity
 				.status(HttpStatus.OK)
-				.body(configurationService.updateConfigParams(configParams));
+				.body(configurationService.withoutPasswords(configurationService.updateConfigParams(configParams)));
 				
 	}
 
@@ -572,7 +593,7 @@ public class SettingsController {
 		
 		return ResponseEntity
 				.status(HttpStatus.OK)
-				.body(configurationService.updateConfigParams(configParams));
+				.body(configurationService.withoutPasswords(configurationService.updateConfigParams(configParams)));
 				
 	}
 

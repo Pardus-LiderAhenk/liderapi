@@ -36,10 +36,12 @@ import tr.org.lider.entities.ForgotPasswordImpl;
 import tr.org.lider.entities.OperationType;
 import tr.org.lider.ldap.LDAPServiceImpl;
 import tr.org.lider.ldap.LdapEntry;
+import tr.org.lider.ldap.LdapFilterUtils;
 import tr.org.lider.services.ConfigurationService;
 import tr.org.lider.mail.EmailService;
 import tr.org.lider.services.ForgotPasswordService;
 import tr.org.lider.services.OperationLogService;
+import tr.org.lider.services.SessionRevocationService;
 import tr.org.lider.security.CustomPasswordEncoder;
 
 /**
@@ -64,6 +66,9 @@ public class ForgotPasswordController {
 
 	@Autowired
 	private ForgotPasswordService forgotPasswordService;
+
+	@Autowired
+	private SessionRevocationService sessionRevocationService;
 	
 	@Autowired
 	private OperationLogService operationLogService;
@@ -74,75 +79,52 @@ public class ForgotPasswordController {
 	@Value("${lider.url}")
 	private String liderURL;
 	
-	/*
-	 * creates a uuuid for password change and sends an email to user with a link.
-	 * Link is valid for 60 minutes.
-	 */
-	@Operation(summary = "Sending email to confirm password", description = "", tags = { "forgot-password" })
-	@ApiResponses(value = { 
-			  @ApiResponse(responseCode = "200", description = "The link has been successfully sent to your email."),
-			  @ApiResponse(responseCode = "404", description = "Email information could not be verified. Not found", 
-			    content = @Content(schema = @Schema(implementation = String.class))),
-			  @ApiResponse(responseCode = "417", description = "An unexpected error occurred while sending the email", 
-			    content = @Content(schema = @Schema(implementation = String.class)))})
+	@Operation(summary = "Request a password reset link", tags = { "forgot-password" })
+	@ApiResponses(value = {
+			  @ApiResponse(responseCode = "200", description = "Password reset request received."),
+			  @ApiResponse(responseCode = "400", description = "Username is required.")})
 	@PostMapping(value = "/")
-	public ResponseEntity<?> forgotPasswordSendLink(@RequestBody Map<String,String> params) {
-		//get full current url of lider server to send reset link to user
-		if(!params.containsKey("username")) {
-			return new ResponseEntity<List<String>>(Arrays.asList("Email parametresi zorunludur."), HttpStatus.NOT_FOUND);
-		}
+	public ResponseEntity<List<String>> forgotPasswordSendLink(@RequestBody Map<String,String> params) {
 		String username = params.get("username");
-		String fullURL = liderURL;
-		
-		Boolean isEmailSent = false;
-		if(!configurationService.isEmailConfigurationComplete()) {
-			String errorMessage = "Henüz Lider üzerinden email ayarlarınız yapılmamıştır. "
-					+ "Lütfen parola sıfırlama linki alabilmek için öncelikle Ayarlar > Email Ayarları sayfasından email ayarlarınızı tamamlayınız.";
-			return new ResponseEntity<List<String>>(Arrays.asList(errorMessage), HttpStatus.EXPECTATION_FAILED);
+		if (username == null || username.isBlank()) {
+			return ResponseEntity.badRequest().body(List.of("Kullanıcı adı zorunludur."));
 		}
-		LdapEntry ldapEntry=null;
+
 		try {
-			configurationService.destroyConfigParams();
-			String filter= "(&(objectClass=pardusAccount)(objectClass=pardusLider)(liderPrivilege=ROLE_USER)(uid=$1))".replace("$1", username);
-			List<LdapEntry> ldapEntries  = ldapService.findSubEntries(filter,
-					new String[] { "*" }, SearchScope.SUBTREE);
-
-			if(ldapEntries.size()>0) {
-				ldapEntry=ldapEntries.get(0);
-			}
-		} catch (Exception e) {
-			e.printStackTrace();
-			HttpHeaders headers = new HttpHeaders();
-			return ResponseEntity.
-					status(HttpStatus.EXPECTATION_FAILED).
-					headers(headers)
-					.build();
+			sendResetLinkIfEligible(username);
+		} catch (LdapException | RuntimeException ex) {
+			logger.error("Could not process password reset request.", ex);
 		}
-		if(ldapEntry!=null) {
-			if(!ldapEntry.getAttributes().containsKey("mail")) {
-				return new ResponseEntity<List<String>>(Arrays.asList("Bu kullanıcı için henüz mail bilgisi eklenmemiştir."), HttpStatus.EXPECTATION_FAILED);
-			}
-			Optional<ForgotPasswordImpl> fp = forgotPasswordService.findAllByUsername(username);
-			if(fp.isPresent()) {
-				forgotPasswordService.deleteByUsername(username);
-			}
-			String userEmail = ldapEntry.getAttributes().get("mail");
-			isEmailSent = emailService.sendPasswordResetEmail(username, userEmail, fullURL);
-		}
-		else {
-			return new ResponseEntity<List<String>>(Arrays.asList("Kullanıcı adı bulunamadı."), 
-					HttpStatus.NOT_FOUND);
-		}
-		if(isEmailSent) {
-			return new ResponseEntity<List<String>>(Arrays.asList("Parola yenileme linki email adresinize gönderildi."), 
-					HttpStatus.OK);
-		} else {
-			return new ResponseEntity<List<String>>(Arrays.asList("Email gönderilirken hata oluştu lütfen tekrar deneyiniz."), 
-					HttpStatus.EXPECTATION_FAILED);
-		}
-
+		return ResponseEntity.ok(List.of(
+				"Bu hesap parola sıfırlamaya uygunsa kayıtlı e-posta adresine bir bağlantı gönderilecektir."));
 	}
-	
+
+	private void sendResetLinkIfEligible(String username) throws LdapException {
+		if (!configurationService.isEmailConfigurationComplete()) {
+			logger.warn("Password reset email configuration is incomplete.");
+			return;
+		}
+
+		configurationService.destroyConfigParams();
+		String filter = "(&(objectClass=pardusAccount)(objectClass=pardusLider)(liderPrivilege=ROLE_USER)(uid=$1))"
+				.replace("$1", LdapFilterUtils.escape(username));
+		List<LdapEntry> ldapEntries = ldapService.findSubEntries(configurationService.getUserLdapBaseDn(), filter,
+				new String[] { "*" }, SearchScope.SUBTREE);
+		if (ldapEntries.isEmpty()) {
+			return;
+		}
+
+		String userEmail = ldapEntries.getFirst().getAttributes().get("mail");
+		if (userEmail == null || userEmail.isBlank()) {
+			return;
+		}
+
+		if (forgotPasswordService.findAllByUsername(username).isPresent()) {
+			forgotPasswordService.deleteByUsername(username);
+		}
+		emailService.sendPasswordResetEmail(username, userEmail, liderURL);
+	}
+
 	/*
 	 * checks if user password change link is still valid
 	 * 
@@ -213,8 +195,8 @@ public class ForgotPasswordController {
 				LdapEntry ldapEntry=null;
 				try {
 					configurationService.destroyConfigParams();
-					String filter= "(&(objectClass=pardusAccount)(objectClass=pardusLider)(liderPrivilege=ROLE_USER)(uid=$1))".replace("$1", fp.get().getUsername());
-					List<LdapEntry> ldapEntries  = ldapService.findSubEntries(filter,
+					String filter= "(&(objectClass=pardusAccount)(objectClass=pardusLider)(liderPrivilege=ROLE_USER)(uid=$1))".replace("$1", LdapFilterUtils.escape(fp.get().getUsername()));
+					List<LdapEntry> ldapEntries  = ldapService.findSubEntries(configurationService.getUserLdapBaseDn(), filter,
 							new String[] { "*" }, SearchScope.SUBTREE);
 
 					if(ldapEntries.size()>0) {
@@ -227,6 +209,11 @@ public class ForgotPasswordController {
 							status(HttpStatus.EXPECTATION_FAILED).
 							headers(headers)
 							.build();
+				}
+				if (ldapEntry == null) {
+					return new ResponseEntity<List<String>>(
+							Arrays.asList("Parola değiştirilirken hata oluştu, lütfen tekrar deneyiniz."),
+							HttpStatus.EXPECTATION_FAILED);
 				}
 				try {
 					//change password history
@@ -242,6 +229,7 @@ public class ForgotPasswordController {
 							Arrays.asList("Parola değiştirilirken hata oluştu, lütfen tekrar deneyiniz."),
 							HttpStatus.EXPECTATION_FAILED);
 				}
+				sessionRevocationService.revokeAll(fp.get().getUsername());
 				// delete forgot password key
 				forgotPasswordService.deleteByUsername(fp.get().getUsername());
 

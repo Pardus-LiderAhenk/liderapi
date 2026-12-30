@@ -9,7 +9,7 @@
 
 ### Depoyu klonlayın
 ```bash
-git clone https://bitbucket.bilgem.gov.tr/scm/ldrahenk/liderapi.git
+
 cd liderapi
 ```
 

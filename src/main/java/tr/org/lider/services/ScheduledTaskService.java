@@ -41,6 +41,9 @@ public class ScheduledTaskService {
 	
 	@Autowired
 	private TaskRepository taskRepository;
+
+	@Autowired
+	private TaskAccessService taskAccessService;
 	
 	public ResponseEntity<CommandImpl> updateScheduledTask(Long id, String cronExpression) {
 
@@ -49,9 +52,18 @@ public class ScheduledTaskService {
 		 */
 		List<String> uidList = new ArrayList<String>();
 		CommandImpl command = commandService.getCommand(id);
-		if (command != null) {
-			uidList = command.getUidList();
+		if (!taskAccessService.canRunAgain(command)) {
+			logger.warn("Scheduled task {} is refused, the user may not manage it", id);
+			return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
 		}
+		// 400 is not used here since liderui logs the user out on every 400 response
+		if (!isActiveSchedule(command)) {
+			return ResponseEntity.status(HttpStatus.CONFLICT).build();
+		}
+		if (cronExpression == null || cronExpression.isBlank()) {
+			return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).build();
+		}
+		uidList = command.getUidList();
 		String logMessage = "";
 		if (command.getDnType().equals(DNType.GROUP)) {
 			logMessage = command.getDnList().toString() +" istemci grubu için zamanlanmış görev güncellendi.";
@@ -97,9 +109,14 @@ public class ScheduledTaskService {
 		 */
 		List<String> uidList = new ArrayList<String>();
 		CommandImpl command = commandService.getCommand(id);
-		if (command != null) {
-			uidList = command.getUidList();
+		if (!taskAccessService.canManage(command)) {
+			logger.warn("Scheduled task {} is refused, the user may not manage it", id);
+			return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
 		}
+		if (!isActiveSchedule(command)) {
+			return ResponseEntity.status(HttpStatus.CONFLICT).build();
+		}
+		uidList = command.getUidList();
 		String logMessage = "";
 		if (command.getDnType().equals(DNType.GROUP)) {
 			logMessage = command.getDnList().toString() +" istemci grubu için zamanlanmış görev iptal edildi";
@@ -136,5 +153,11 @@ public class ScheduledTaskService {
 		taskRepository.save(task);
 		CommandImpl canceledCommand = commandService.getCommand(id);
 		return new ResponseEntity<CommandImpl>(canceledCommand, HttpStatus.OK); 
+	}
+
+	/** Agents keep every task they got: a schedule for a finished one would run it again. */
+	private static boolean isActiveSchedule(CommandImpl command) {
+		return command != null && command.getTask() != null && !command.getTask().isDeleted()
+				&& TaskService.isScheduled(command.getTask());
 	}
 }

@@ -11,6 +11,7 @@ import jakarta.xml.bind.DatatypeConverter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -31,6 +32,7 @@ import tr.org.lider.constant.RoleConstants;
 import tr.org.lider.entities.PluginTask;
 import tr.org.lider.models.ConfigParams;
 import tr.org.lider.repositories.PluginTaskRepository;
+import tr.org.lider.services.AgentFileStore;
 import tr.org.lider.services.ConfigurationService;
 import tr.org.lider.services.TaskService;
 import tr.org.lider.utils.FileCopyUtils;
@@ -57,6 +59,13 @@ public class MultipleFileTransferController {
 
 	@Autowired
 	PluginTaskRepository pluginTaskRepository;
+
+	@Autowired
+	AgentFileStore agentFileStore;
+
+	/** ssh: agents copy the file from the file server; lider: also from Lider, with the token of the task */
+	@Value("${lider.agent-file.transfer:ssh}")
+	private String transfer;
 
 	@Secured({ RoleConstants.ROLE_ADMIN, RoleConstants.ROLE_FILE_TRANSFER })
 	@Operation(summary = "Gets running files during file transfer ", description = "", tags = { "file-transfer" })
@@ -88,29 +97,45 @@ public class MultipleFileTransferController {
 		String encodedFile = (String) parameterMap.get("encodedFile");
 		byte[] fileAsByteArr = DatatypeConverter.parseBase64Binary(encodedFile);
 		
-		// Send file to file server
-		logger.info("Sending file to file server");
-		
-		String absPathOfRemoteFile = null;
-		
 		ConfigParams params = configurationService.getConfigParams();
-		
-		try {
-			absPathOfRemoteFile = new FileCopyUtils().sendFile(
-					params.getFileServerHost(), 
-					params.getFileServerPort(),
-					params.getFileServerUsername(), 
-					params.getFileServerPassword(),
-					fileAsByteArr, 
-					params.getFileServerAgentFilePath().replace("{0}", "lider"));
-		} catch (IOException | InterruptedException e) {
-			// TODO Auto-generated catch block
-			e.printStackTrace();
-			HttpHeaders headers = new HttpHeaders();
-    		return ResponseEntity
-    				.status(HttpStatus.EXPECTATION_FAILED)
-    				.headers(headers)
-    				.build();
+		String destPath = params.getFileServerAgentFilePath().replace("{0}", "lider");
+		String absPathOfRemoteFile = null;
+
+		if ("lider".equalsIgnoreCase(transfer)) {
+			// agents of 2.1.0 and later copy the file from Lider with the token of the task
+			String md5;
+			try {
+				md5 = agentFileStore.saveShared(fileAsByteArr);
+			} catch (IOException e) {
+				logger.error("Lider could not keep the file to share: {}", e.getMessage());
+				return ResponseEntity.status(HttpStatus.EXPECTATION_FAILED).build();
+			}
+			// older agents copy it from the file server
+			try {
+				logger.info("Sending file to file server");
+				absPathOfRemoteFile = sendToFileServer(params, fileAsByteArr, destPath);
+			} catch (IOException | InterruptedException e) {
+				if (e instanceof InterruptedException) {
+					Thread.currentThread().interrupt();
+				}
+				logger.warn("File could not be sent to the file server, only agents that copy files with Lider "
+						+ "can get it: {}", e.getMessage());
+				absPathOfRemoteFile = (destPath.endsWith("/") ? destPath : destPath + "/") + md5;
+			}
+		} else {
+			// Send file to file server
+			logger.info("Sending file to file server");
+			try {
+				absPathOfRemoteFile = sendToFileServer(params, fileAsByteArr, destPath);
+			} catch (IOException | InterruptedException e) {
+				// TODO Auto-generated catch block
+				e.printStackTrace();
+				HttpHeaders headers = new HttpHeaders();
+				return ResponseEntity
+						.status(HttpStatus.EXPECTATION_FAILED)
+						.headers(headers)
+						.build();
+			}
 		}
 		
 		logger.info("Putting remote path and removing encoded file at parameter map");
@@ -126,5 +151,19 @@ public class MultipleFileTransferController {
 				.status(HttpStatus.OK)
 				.body(restResponse);
 				
+	}
+
+	/**
+	 * Copies the file to the file server and returns its path there.
+	 */
+	String sendToFileServer(ConfigParams params, byte[] file, String destPath)
+			throws IOException, InterruptedException {
+		return new FileCopyUtils().sendFile(
+				params.getFileServerHost(), 
+				params.getFileServerPort(),
+				params.getFileServerUsername(), 
+				params.getFileServerPassword(),
+				file, 
+				destPath);
 	}
 }

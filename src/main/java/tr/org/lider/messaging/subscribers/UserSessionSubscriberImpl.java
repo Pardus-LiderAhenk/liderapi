@@ -31,6 +31,7 @@ import tr.org.lider.messaging.messages.UserSessionResponseMessageImpl;
 import tr.org.lider.repositories.AgentRepository;
 import tr.org.lider.repositories.UserSessionRepository;
 import tr.org.lider.services.AdService;
+import tr.org.lider.services.TrustedCaService;
 import tr.org.lider.services.ConfigurationService;
 
 /**
@@ -61,6 +62,9 @@ public class UserSessionSubscriberImpl implements IUserSessionSubscriber {
 	
 	@Autowired
 	private AdService adService;
+
+	@Autowired
+	private TrustedCaService trustedCaService;
 
 	@Override
 	public ILiderMessage messageReceived(IUserSessionMessage message) throws Exception {
@@ -159,6 +163,10 @@ public class UserSessionSubscriberImpl implements IUserSessionSubscriber {
 			agent.setLastLoginDate(new Date());
 			agent.setAgentStatus(AgentStatus.Active);
 			agent = agentRepository.save(agent);
+			if (message.getType() == AgentMessageType.LOGIN) {
+				// ahenk 2.1.0 and later get the CA Lider verifies the XMPP server with
+				trustedCaService.offer(message.getFrom(), message.getAgentVersion());
+			}
 			if (userSession.getUsername() != null) {
 				userSession.setAgent(agent);
 				userSessionRepository.save(userSession);

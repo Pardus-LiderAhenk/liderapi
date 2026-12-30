@@ -32,12 +32,13 @@ package tr.org.lider.messaging.enums;
  * <b>MOVE_FILE</b>: Commands agent to move file in Ahenk file system. <br/>
  * <b>INSTALL_PLUGIN</b>: Commands agent to install new plugin according to
  * provided parameters. <br/>
+ * <b>CHANGE_AGENT_PASSWORD_RESPONSE</b>: Tells agent whether LDAP took its new password. <br/>
  * 
  * 
  */
 public enum LiderMessageType {
 	EXECUTE_TASK(1), EXECUTE_SCRIPT(2), EXECUTE_POLICY(3), REGISTRATION_RESPONSE(4), INSTALL_PLUGIN(
-			5), PLUGIN_NOT_FOUND(6), RESPONSE_AGREEMENT(7), UPDATE_SCHEDULED_TASK(8), LOGIN_RESPONSE(9);
+			5), PLUGIN_NOT_FOUND(6), RESPONSE_AGREEMENT(7), UPDATE_SCHEDULED_TASK(8), LOGIN_RESPONSE(9), TRUSTED_CA(10), CHANGE_AGENT_PASSWORD_RESPONSE(11);
 
 	private int id;
 

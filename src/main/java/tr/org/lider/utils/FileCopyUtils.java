@@ -19,21 +19,34 @@
 */
 package tr.org.lider.utils;
 
-import java.io.ByteArrayOutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Properties;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.util.FileSystemUtils;
+
+import com.jcraft.jsch.ChannelSftp;
+import com.jcraft.jsch.JSch;
+import com.jcraft.jsch.JSchException;
+import com.jcraft.jsch.Session;
+import com.jcraft.jsch.SftpATTRS;
+import com.jcraft.jsch.SftpException;
+import com.jcraft.jsch.UIKeyboardInteractive;
+import com.jcraft.jsch.UserInfo;
 
 /**
+ * Copies agent files from and to the file server over SFTP. The password
+ * stays in this process: no command with the password in its arguments is
+ * started.
  * 
  * @author <a href="mailto:emre.akkaya@agem.com.tr">Emre Akkaya</a>
  * @author <a href="mailto:caner.feyzullahoglu@agem.com.tr">Caner
@@ -44,7 +57,10 @@ public class FileCopyUtils {
 
 	private static Logger logger = LoggerFactory.getLogger(FileCopyUtils.class);
 
-	private static String DEFAULT_PORT = "22";
+	private static final int DEFAULT_PORT = 22;
+
+	/** Limit for connecting and for each read from the file server. */
+	static final int TIMEOUT_MILLIS = 30_000;
 
 	public byte[] copyFile(String host, Integer port, String username, String password, String filePath,
 			String destPath) throws IOException, InterruptedException {
@@ -54,51 +70,61 @@ public class FileCopyUtils {
 		}
 
 		// Create directory if not exists
-		ProcessBuilder builder = new ProcessBuilder("mkdir", "-p", destPath);
-		Process process = builder.start();
-		InputStream errorStream = process.getErrorStream();
-		int exitValue = process.waitFor();
-		if (exitValue != 0) {
-			String errorMessage = read(errorStream);
-			System.out.println("Unexpected error occurred during execution: " + errorMessage);
+		Path directory = Paths.get(destPath);
+		try {
+			Files.createDirectories(directory);
+		} catch (IOException e) {
+			logger.error("Target directory {} could not be created: {}", destPath, e.getMessage());
 			return null;
 		}
 		logger.info("Created target directory");
 
 		// Copy file
-		String[] cmd = new String[] { "/usr/bin/rsync", "-az",
-				"--rsh=/usr/bin/sshpass -p " + password + " /usr/bin/ssh -p " + (port != null ? port : DEFAULT_PORT)
-						+ " -oUserKnownHostsFile=/dev/null -oPubkeyAuthentication=no -oStrictHostKeyChecking=no -l "
-						+ username,
-				username + "@" + host + ":" + filePath, destPath };
-		logger.info(cmd.toString());
-		builder = new ProcessBuilder(cmd);
-		process = builder.start();
-
-		errorStream = process.getErrorStream();
-		exitValue = process.waitFor();
-		if (exitValue != 0) {
-			String errorMessage = read(errorStream);
-			logger.error("Unexpected error occurred during execution: {}", errorMessage);
+		Path file = directory.resolve(Paths.get(filePath).getFileName().toString());
+		Session session = null;
+		ChannelSftp sftp = null;
+		try {
+			session = openSession(host, port, username, password);
+			sftp = openSftp(session);
+			try (OutputStream out = Files.newOutputStream(file)) {
+				sftp.get(filePath, out);
+			}
+		} catch (JSchException | SftpException e) {
+			logger.error("File {} could not be copied from {}: {}", filePath, host, e.getMessage());
 			return null;
+		} finally {
+			disconnect(sftp, session);
 		}
 
-		// Find path of the copied file
-		String filename = Paths.get(filePath).getFileName().toString();
-		String path = destPath;
-		if (!path.endsWith("/"))
-			path += "/";
-		path += filename;
-
-		File file = new File(path);
-		byte[] data = read(file);
+		byte[] data = Files.readAllBytes(file);
 		logger.debug("File bytes received: {}", data.length);
 
 		return data;
 	}
 
 	/**
-	 * Converts the given byte array to a file and sends it to remote machine.
+	 * Copies the remote file into a new directory that only this process can
+	 * read, returns its bytes and removes the directory, also when the copy
+	 * fails. Two results arriving at the same time can not see or overwrite
+	 * each other's file.
+	 */
+	public byte[] fetchFile(String host, Integer port, String username, String password, String filePath)
+			throws IOException, InterruptedException {
+		Path directory = Files.createTempDirectory("lider-");
+		try {
+			return copyFile(host, port, username, password, filePath, directory.toString());
+		} finally {
+			try {
+				FileSystemUtils.deleteRecursively(directory);
+			} catch (IOException e) {
+				logger.error("Temporary directory {} could not be removed: {}", directory, e.getMessage());
+			}
+		}
+	}
+
+	/**
+	 * Sends the given byte array to the remote machine as a file named by its
+	 * MD5 digest, creating the destination directory when it is missing.
 	 * Returns the absolute path of sent file at remote machine.
 	 * 
 	 * @param host
@@ -108,7 +134,7 @@ public class FileCopyUtils {
 	 * @param fileAsByteArr
 	 * @param destPath
 	 * @return the absolute path of sent file at remote machine.
-	 * @throws IOException
+	 * @throws IOException when the file could not be sent
 	 * @throws InterruptedException
 	 * 
 	 * @author Caner Feyzullahoglu
@@ -120,110 +146,159 @@ public class FileCopyUtils {
 					"Host, username, file byte array and destination path parameters cannot be null.");
 		}
 
-		// Write to file from byte array
-		File file = write(fileAsByteArr);
+		String fileName = getMD5ofFile(fileAsByteArr);
+		String remotePath = destPath.endsWith(File.separator) ? destPath + fileName
+				: destPath + File.separator + fileName;
 
 		logger.info("destPath: " + destPath);
-		// Copy file
-		String[] cmd = new String[] {"/usr/bin/rsync", "-az","--rsh=/usr/bin/sshpass -p " + password + " /usr/bin/ssh -p " + (port != null ? port : DEFAULT_PORT)
-						+ " -oUserKnownHostsFile=/dev/null -oPubkeyAuthentication=no -oStrictHostKeyChecking=no -l "
-						+ username ,
-				file.getAbsolutePath(), username + "@" + host + ":" + destPath };
-
-		// Create directory if not exists
-		ProcessBuilder builder = new ProcessBuilder(cmd);
-		Process process = builder.start();
-		InputStream errorStream = process.getErrorStream();
-		int exitValue = process.waitFor();
-		if (exitValue != 0) {
-			String errorMessage = read(errorStream);
-			logger.error("Unexpected error occurred during execution: {}", errorMessage);
-		}
-
-		if (destPath.endsWith(File.separator)) {
-			return destPath + file.getName();
-		} else {
-			return destPath + File.separator + file.getName();
-		}
-	}
-
-	/**
-	 * 
-	 * @param file
-	 * @return
-	 * @throws IOException
-	 */
-	private static byte[] read(File file) throws IOException {
-		byte[] buffer = new byte[(int) file.length()];
-		InputStream ios = null;
+		Session session = null;
+		ChannelSftp sftp = null;
 		try {
-			ios = new FileInputStream(file);
-			if (ios.read(buffer) == -1) {
-				throw new IOException("EOF reached while trying to read the whole file");
-			}
+			session = openSession(host, port, username, password);
+			sftp = openSftp(session);
+			createDirectories(sftp, destPath);
+			sftp.put(new ByteArrayInputStream(fileAsByteArr), remotePath);
+		} catch (JSchException | SftpException e) {
+			throw new IOException("File could not be sent to " + host + ": " + e.getMessage(), e);
 		} finally {
-			try {
-				if (ios != null)
-					ios.close();
-			} catch (IOException e) {
-			}
+			disconnect(sftp, session);
 		}
-		return buffer;
+
+		return remotePath;
+	}
+
+	private static Session openSession(String host, Integer port, String username, String password)
+			throws JSchException {
+		Session session = new JSch().getSession(username, host, port != null ? port : DEFAULT_PORT);
+		// only through PasswordUserInfo, which gives it once for each method
+		session.setUserInfo(new PasswordUserInfo(password));
+		Properties config = new Properties();
+		// as before with ssh -oStrictHostKeyChecking=no -oUserKnownHostsFile=/dev/null
+		config.put("StrictHostKeyChecking", "no");
+		config.put("PreferredAuthentications", "password,keyboard-interactive");
+		// strongest first among what jsch 0.1.55 has; the others for older servers
+		config.put("cipher.c2s", "aes256-ctr,aes192-ctr,aes128-ctr");
+		config.put("cipher.s2c", "aes256-ctr,aes192-ctr,aes128-ctr");
+		config.put("mac.c2s", "hmac-sha2-256,hmac-sha1");
+		config.put("mac.s2c", "hmac-sha2-256,hmac-sha1");
+		session.setConfig(config);
+		session.setTimeout(TIMEOUT_MILLIS);
+		session.connect(TIMEOUT_MILLIS);
+		return session;
+	}
+
+	private static ChannelSftp openSftp(Session session) throws JSchException {
+		ChannelSftp sftp = (ChannelSftp) session.openChannel("sftp");
+		sftp.connect(TIMEOUT_MILLIS);
+		return sftp;
+	}
+
+	private static void disconnect(ChannelSftp sftp, Session session) {
+		if (sftp != null) {
+			sftp.disconnect();
+		}
+		if (session != null) {
+			session.disconnect();
+		}
 	}
 
 	/**
-	 * 
-	 * @param inputStream
-	 * @return
-	 * @throws IOException
+	 * Creates the remote directory and its missing parents.
 	 */
-	private static String read(InputStream inputStream) throws IOException {
-		ByteArrayOutputStream result = new ByteArrayOutputStream();
-		byte[] buffer = new byte[1024];
-		int length;
-		while ((length = inputStream.read(buffer)) != -1) {
-			result.write(buffer, 0, length);
-		}
-		return result.toString("UTF-8");
-	}
-
-	/**
-	 * 
-	 * @param fileAsByteArr
-	 * @return created file
-	 * @throws IOException
-	 */
-	private static File write(byte[] fileAsByteArr) throws IOException {
-
-		FileOutputStream fileOutputStream = null;
-		String filePath;
-		File file;
-
-		try {
-			// Get md5 of file
-			String md5OfFile = getMD5ofFile(fileAsByteArr);
-			filePath = System.getProperty("java.io.tmpdir") + "/" + md5OfFile;
-
-			file = new File(filePath);
-
-			fileOutputStream = new FileOutputStream(file);
-			fileOutputStream.write(fileAsByteArr);
-
-			return file;
-
-		} catch (FileNotFoundException e) {
-			e.printStackTrace();
-			return null;
-		} finally {
-			if (fileOutputStream != null) {
+	private static void createDirectories(ChannelSftp sftp, String directory) throws SftpException {
+		StringBuilder path = new StringBuilder(directory.startsWith("/") ? "/" : "");
+		for (String part : directory.split("/")) {
+			if (part.isEmpty()) {
+				continue;
+			}
+			path.append(part);
+			String current = path.toString();
+			if (!isDirectory(sftp, current)) {
 				try {
-					fileOutputStream.close();
-				} catch (IOException e) {
-					e.printStackTrace();
+					sftp.mkdir(current);
+				} catch (SftpException e) {
+					// made at the same time by another transfer
+					if (!isDirectory(sftp, current)) {
+						throw e;
+					}
 				}
 			}
+			path.append('/');
+		}
+	}
+
+	private static boolean isDirectory(ChannelSftp sftp, String path) throws SftpException {
+		try {
+			SftpATTRS attrs = sftp.stat(path);
+			return attrs.isDir();
+		} catch (SftpException e) {
+			if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) {
+				return false;
+			}
+			throw e;
+		}
+	}
+
+	/**
+	 * Gives the password once for each method: once for password
+	 * authentication and once for the hidden prompt of keyboard-interactive
+	 * authentication. A wrong password is not tried again, so it does not use
+	 * up the attempts the server allows.
+	 */
+	static class PasswordUserInfo implements UserInfo, UIKeyboardInteractive {
+
+		private final String password;
+
+		private boolean passwordGiven;
+
+		private boolean answered;
+
+		PasswordUserInfo(String password) {
+			this.password = password;
 		}
 
+		@Override
+		public String[] promptKeyboardInteractive(String destination, String name, String instruction,
+				String[] prompt, boolean[] echo) {
+			if (password == null || answered || prompt.length != 1 || echo[0]) {
+				return null;
+			}
+			answered = true;
+			return new String[] { password };
+		}
+
+		@Override
+		public String getPassphrase() {
+			return null;
+		}
+
+		@Override
+		public String getPassword() {
+			return password;
+		}
+
+		@Override
+		public boolean promptPassword(String message) {
+			if (password == null || passwordGiven) {
+				return false;
+			}
+			passwordGiven = true;
+			return true;
+		}
+
+		@Override
+		public boolean promptPassphrase(String message) {
+			return false;
+		}
+
+		@Override
+		public boolean promptYesNo(String message) {
+			return false;
+		}
+
+		@Override
+		public void showMessage(String message) {
+		}
 	}
 
 	private static String getMD5ofFile(byte[] inputBytes) {

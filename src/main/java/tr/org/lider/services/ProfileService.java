@@ -5,7 +5,9 @@ import java.util.List;
 import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import tr.org.lider.entities.OperationType;
 import tr.org.lider.entities.PolicyImpl;
@@ -41,6 +43,11 @@ public class ProfileService {
 	}
 
 	public ProfileImpl add(ProfileImpl profile) {
+		// save() would overwrite the existing record
+		if (profile.getId() != null) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A new profile can not have an ID");
+		}
+
 		ProfileImpl existProfile = profileRepository.save(profile);
 		try {
 			operationLogService.saveOperationLog(OperationType.CREATE, "Profil oluşturuldu.", existProfile.getProfileDataBlob(), null, null, existProfile.getId());

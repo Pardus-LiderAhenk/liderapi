@@ -99,7 +99,14 @@ public class AgentImpl implements Serializable{
 	@OrderBy("createDate DESC")
 	private Set<UserSessionImpl> sessions = new HashSet<UserSessionImpl>(0); // bidirectional
 
-	public AgentImpl() {
+
+    @Column(name="CREATED_BY")
+    private String createdBy;
+
+    @Column(name="UPDATED_BY")
+    private String updateddBy;
+
+    public AgentImpl() {
 	}
 
 	public AgentImpl(Long id, String jid, Boolean deleted, String dn, String password, String hostname,
@@ -126,7 +133,8 @@ public class AgentImpl implements Serializable{
 	
 	public AgentImpl(Long id, String jid, Boolean deleted, String dn, String password, String hostname,
 			String ipAddresses, String macAddresses, Date createDate, Date modifyDate, Boolean isOnline,
-			Date eventDate, AgentStatus agentStatus,Set<AgentPropertyImpl> properties, Set<UserSessionImpl> sessions, String userDirectoryDomain) {
+			Date eventDate, AgentStatus agentStatus,Set<AgentPropertyImpl> properties, Set<UserSessionImpl> sessions, String userDirectoryDomain,
+            String createdBy, String updateddBy) {
 		super();
 		this.id = id;
 		this.jid = jid;
@@ -144,6 +152,8 @@ public class AgentImpl implements Serializable{
 		this.properties = properties;
 		this.sessions = sessions;
 		this.userDirectoryDomain = userDirectoryDomain;
+        this.createdBy = createdBy;
+        this.updateddBy = updateddBy;
 	}
 
 	
@@ -351,4 +361,16 @@ public class AgentImpl implements Serializable{
 		this.userDirectoryDomain = userDirectoryDomain;
 	}
 
+    public String getCreatedBy() {
+        return createdBy;
+    }
+    public void setCreatedBy(String createdBy) {
+        this.createdBy = createdBy;
+    }
+    public String getUpdatedBy() {
+        return updateddBy;
+    }
+    public void setUpdatedBy(String updateddBy) {
+        this.updateddBy = updateddBy;
+    }
 }

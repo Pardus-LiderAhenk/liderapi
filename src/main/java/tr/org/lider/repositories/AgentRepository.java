@@ -18,6 +18,8 @@ public interface AgentRepository extends BaseJpaRepository<AgentImpl, Long>{
 	List<AgentImpl> findByJid(String jid);
 	
 	List<AgentImpl> findByHostname(String hostname);
+
+	List<AgentImpl> findByHostnameIgnoreCase(String hostname);
 	
 	List<AgentImpl> findByDn(String dn);
 	
@@ -39,6 +41,16 @@ public interface AgentRepository extends BaseJpaRepository<AgentImpl, Long>{
     		+ "WHERE agent.dn = :currentDN")
     int updateHostname(@Param("currentDN") String currentDN, @Param("newDN") String newDN, @Param("newHostname") String newHostname);
 	
+	@Transactional
+	@Modifying(clearAutomatically = true)
+	@Query("UPDATE AgentImpl agent SET agent.password = :password WHERE agent.id = :id")
+	int updatePassword(@Param("id") Long id, @Param("password") String password);
+
+	/** Agents whose password is a name based UUID (version 3): ahenk 2.0.4 and older made it from the MAC address. */
+	@Query("SELECT COUNT(agent) FROM AgentImpl agent WHERE LENGTH(agent.password) = 36 "
+			+ "AND SUBSTRING(agent.password, 9, 1) = '-' AND SUBSTRING(agent.password, 15, 1) = '3'")
+	long countMacDerivedPasswords();
+
 	void deleteByDn(String Dn);
 	
 	@Query(value = "SELECT property_value as property FROM c_agent_property "

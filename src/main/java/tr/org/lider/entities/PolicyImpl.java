@@ -76,10 +76,16 @@ public class PolicyImpl implements Serializable {
 //	private Set<ProfileImpl> profiles = new HashSet<ProfileImpl>(); // unidirectional
 
 
-    @ManyToMany(fetch = FetchType.EAGER, cascade = CascadeType.MERGE)
+    // @ManyToMany(fetch = FetchType.EAGER, cascade = CascadeType.MERGE)
+    // @JoinTable(name = "C_POLICY_PROFILE", joinColumns = {
+    //         @JoinColumn(name = "POLICY_ID", nullable = false, updatable = false,insertable = false) }, inverseJoinColumns = {
+    //         @JoinColumn(name = "PROFILE_ID", nullable = false, updatable = false,insertable = false) })
+    // private Set<ProfileImpl> profiles = new HashSet<ProfileImpl>(); // unidirectional
+
+	@ManyToMany(fetch = FetchType.EAGER, cascade = CascadeType.MERGE)
     @JoinTable(name = "C_POLICY_PROFILE", joinColumns = {
-            @JoinColumn(name = "POLICY_ID", nullable = false, updatable = false,insertable = false) }, inverseJoinColumns = {
-            @JoinColumn(name = "PROFILE_ID", nullable = false, updatable = false,insertable = false) })
+            @JoinColumn(name = "POLICY_ID", nullable = false) }, inverseJoinColumns = {
+            @JoinColumn(name = "PROFILE_ID", nullable = false) })
     private Set<ProfileImpl> profiles = new HashSet<ProfileImpl>(); // unidirectional
 
 	@Temporal(TemporalType.TIMESTAMP)

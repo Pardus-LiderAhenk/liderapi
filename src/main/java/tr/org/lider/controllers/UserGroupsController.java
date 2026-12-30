@@ -420,7 +420,7 @@ public class UserGroupsController {
 	public ResponseEntity<Boolean> moveEntry(@RequestParam(value="sourceDN", required=true) String sourceDN,
 			@RequestParam(value="destinationDN", required=true) String destinationDN) {
 		try {
-			ldapService.moveEntry(sourceDN, destinationDN);
+			ldapService.moveEntry(sourceDN, destinationDN, configurationService.getUserGroupLdapBaseDn());
 		} catch (Exception e) {
 			e.printStackTrace();
 			return ResponseEntity
@@ -541,8 +541,7 @@ public class UserGroupsController {
 				return new ResponseEntity<String[]>(new String[] {"Admin grubu silinemez!"}, HttpStatus.CONFLICT);
 			}
 			if(dn.contains(configurationService.getUserGroupLdapBaseDn()) && dn.length() > configurationService.getUserGroupLdapBaseDn().length() ) {
-				ldapService.updateOLCAccessRulesAfterEntryDelete(dn);
-				ldapService.deleteNodes(ldapService.getOuAndOuSubTreeDetail(dn));
+				ldapService.deleteTree(dn, configurationService.getUserGroupLdapBaseDn());
 				
 
 				Map<String, Object> requestData = new HashMap<String, Object>();

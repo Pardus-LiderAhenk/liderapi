@@ -19,6 +19,7 @@ import tr.org.lider.message.service.IMessagingService;
 import tr.org.lider.messaging.messages.GetPoliciesMessageImpl;
 import tr.org.lider.messaging.messages.IExecutePoliciesMessage;
 import tr.org.lider.messaging.subscribers.IPolicySubscriber;
+import tr.org.lider.utils.SensitiveDataMasker;
 
 /**
  * Get policies listener is responsible for sending (machine and user) policies
@@ -68,7 +69,7 @@ public class PolicyListener implements StanzaListener, StanzaFilter {
 			if (packet instanceof Message) {
 
 				Message msg = (Message) packet;
-				logger.info("Policy message received from => {}, body => {}", msg.getFrom(), msg.getBody());
+				logger.info("Policy message received from => {}, body => {}", msg.getFrom(), SensitiveDataMasker.mask(msg.getBody()));
 
 				ObjectMapper mapper = new ObjectMapper();
 				mapper.setDateFormat(new SimpleDateFormat("dd-MM-yyyy HH:mm"));
@@ -79,6 +80,10 @@ public class PolicyListener implements StanzaListener, StanzaFilter {
 				if (subscriber != null) {
 					IExecutePoliciesMessage responseExecutePoliciesMessageList = subscriber.messageReceived(message);
 					logger.debug("Notified subscriber => {}", subscriber);
+					// Rejected requests are not answered
+					if (responseExecutePoliciesMessageList == null) {
+						return;
+					}
 					messagingService.sendMessage(new ObjectMapper().writeValueAsString(responseExecutePoliciesMessageList), msg.getFrom());
 				}
 			}

@@ -17,6 +17,7 @@ import tr.org.lider.message.service.IMessagingService;
 import tr.org.lider.messaging.messages.ILiderMessage;
 import tr.org.lider.messaging.messages.UserSessionMessageImpl;
 import tr.org.lider.messaging.subscribers.IUserSessionSubscriber;
+import tr.org.lider.utils.SensitiveDataMasker;
 
 /**
  * User session listener is responsible for logging user login and logout
@@ -66,7 +67,7 @@ public class UserSessionListener implements StanzaListener, StanzaFilter {
 			if (packet instanceof Message) {
 
 				Message msg = (Message) packet;
-				logger.info("Register message received from => {}, body => {}", msg.getFrom(), msg.getBody());
+				logger.info("Register message received from => {}, body => {}", msg.getFrom(), SensitiveDataMasker.mask(msg.getBody()));
 
 				ObjectMapper mapper = new ObjectMapper();
 				mapper.setDateFormat(new SimpleDateFormat("dd-MM-yyyy HH:mm"));

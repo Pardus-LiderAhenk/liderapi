@@ -7,7 +7,9 @@ import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import tr.org.lider.entities.ConkyTemplate;
 import tr.org.lider.entities.OperationType;
@@ -101,6 +103,11 @@ public class ConkyService {
 	}
 
 	public ConkyTemplate add(ConkyTemplate template) {
+		// save() would overwrite the existing record
+		if (template.getId() != null) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A new template can not have an ID");
+		}
+
 		template.setDeleted(false);
 		ArrayList<String> conky = new ArrayList<String>();
 		conky.add(template.getSettings());

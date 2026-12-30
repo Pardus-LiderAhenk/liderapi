@@ -58,6 +58,7 @@ import com.fasterxml.jackson.core.JsonGenerationException;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import tr.org.lider.messaging.listeners.AgentPasswordListener;
 import tr.org.lider.messaging.listeners.OnlineRosterListener;
 import tr.org.lider.messaging.listeners.PacketListener;
 import tr.org.lider.messaging.listeners.PolicyListener;
@@ -67,6 +68,7 @@ import tr.org.lider.messaging.listeners.TaskStatusListener;
 import tr.org.lider.messaging.listeners.UserSessionListener;
 import tr.org.lider.messaging.listeners.XMPPConnectionListener;
 import tr.org.lider.messaging.messages.ILiderMessage;
+import tr.org.lider.messaging.subscribers.AgentPasswordSubscriberImpl;
 import tr.org.lider.messaging.subscribers.DefaultRegistrationSubscriberImpl;
 import tr.org.lider.messaging.subscribers.HostNameRegistrationSubscriberImpl;
 import tr.org.lider.messaging.subscribers.IPAddressRegistrationSubscriberImpl;
@@ -77,6 +79,7 @@ import tr.org.lider.messaging.subscribers.ITaskStatusSubscriber;
 import tr.org.lider.messaging.subscribers.IUserSessionSubscriber;
 import tr.org.lider.models.RegistrationTemplateType;
 import tr.org.lider.services.ConfigurationService;
+import tr.org.lider.utils.SensitiveDataMasker;
 
 @Service
 @ConditionalOnProperty(prefix = "lider", name = "messaging", havingValue = "xmpp", matchIfMissing = true)
@@ -110,6 +113,7 @@ public class XMPPMessagingService implements IMessagingService {
 	private RegistrationListener registrationListener;
 	private UserSessionListener userSessionListener;
 	private PolicyListener policyListener;
+	private AgentPasswordListener agentPasswordListener;
 
 	/**
 	 * Packet subscribers
@@ -138,12 +142,18 @@ public class XMPPMessagingService implements IMessagingService {
 	
 	@Autowired
 	private IPAddressRegistrationSubscriberImpl ipAddressRegistrationSubscriberImpl;
+
+	@Autowired
+	private AgentPasswordSubscriberImpl agentPasswordSubscriber;
 	
 	/**
 	 * Lider services
 	 */
 	@Autowired
 	private ConfigurationService configurationService;
+
+	@Autowired
+	private XmppTlsSettings xmppTlsSettings;
 
 	private XMPPTCPConnection connection;
 	private XMPPTCPConnectionConfiguration config;
@@ -208,7 +218,8 @@ public class XMPPMessagingService implements IMessagingService {
 					builder.setCustomSSLContext(createCustomSslContext());
 				}
 			} else {
-				builder.setSecurityMode(SecurityMode.disabled);
+				// lider.xmpp.ca-file and lider.xmpp.tls; not encrypted when no CA is configured, as before
+				xmppTlsSettings.apply(builder);
 			}
 			config = builder.build();
 		}
@@ -341,6 +352,10 @@ public class XMPPMessagingService implements IMessagingService {
 		userSessionListener = new UserSessionListener(this);
 		userSessionListener.setSubscriber(userSessionSubscriber);
 		connection.addAsyncStanzaListener(userSessionListener, userSessionListener);
+		// Hook listener for the new passwords agents send for their own account
+		agentPasswordListener = new AgentPasswordListener(this);
+		agentPasswordListener.setSubscriber(agentPasswordSubscriber);
+		connection.addAsyncStanzaListener(agentPasswordListener, agentPasswordListener);
 		//		
 		//		// Hook listener for missing plugin messages
 		//		missingPluginListener = new MissingPluginListener(this);
@@ -461,7 +476,7 @@ public class XMPPMessagingService implements IMessagingService {
 
 		try{
 			String jidFinal = getFullJid(jid);
-			logger.info("Sending message: {} to user: {}", new Object[] { message, jidFinal });
+			logger.info("Sending message: {} to user: {}", new Object[] { SensitiveDataMasker.mask(message), jidFinal });
 			Message msg = new Message(jidFinal, Message.Type.chat);
 			msg.setBody(message);
 			connection.sendStanza(msg);
@@ -883,6 +898,12 @@ public class XMPPMessagingService implements IMessagingService {
 	 * 
 	 * @return
 	 */
+	/** True when Lider is logged in to the XMPP server over TLS */
+	public boolean isSecureConnection() {
+		XMPPTCPConnection current = connection;
+		return current != null && current.isAuthenticated() && current.isSecureConnection();
+	}
+
 	public XMPPTCPConnection getConnection() {
 		return connection;
 	}

@@ -34,7 +34,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Lob;
 import jakarta.persistence.OneToMany;
-import jakarta.persistence.OneToOne;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.Temporal;
 import jakarta.persistence.TemporalType;
@@ -67,25 +67,25 @@ public class CommandImpl implements Serializable{
 
 	// FIXME these should be FetchType.LAZY but current version of OpenJPA does
 	// not retrieve the records on access.
-	@OneToOne(optional = true, fetch = FetchType.EAGER)
+	@ManyToOne(optional = true, fetch = FetchType.EAGER)
 	@JoinColumn(name = "POLICY_ID", referencedColumnName = "POLICY_ID", insertable = true, updatable = false, nullable = true, unique = false)
 	private PolicyImpl policy;
 
 	// FIXME these should be FetchType.LAZY but current version of OpenJPA does
 	// not retrieve the records on access.
-	@OneToOne(optional = true, fetch = FetchType.EAGER)
+	@ManyToOne(optional = true, fetch = FetchType.EAGER)
 	@JoinColumn(name = "TASK_ID", referencedColumnName = "TASK_ID", insertable = true, updatable = false, nullable = true, unique = false)
 	private TaskImpl task;
 
 	@Lob
-	@Column(name = "DN_LIST")
+	@Column(name = "DN_LIST", columnDefinition = "LONGBLOB")
 	private String dnListJsonString;
 
 	@Column(name = "DN_TYPE", length = 1)
 	private Integer dnType;
 
 	@Lob
-	@Column(name = "UID_LIST")
+	@Column(name = "UID_LIST", columnDefinition = "LONGBLOB")
 	private String uidListJsonString;
 
 	@Column(name = "COMMAND_OWNER_UID")

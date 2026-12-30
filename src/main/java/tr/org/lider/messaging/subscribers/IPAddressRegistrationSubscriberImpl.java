@@ -9,6 +9,7 @@
 
 package tr.org.lider.messaging.subscribers;
 
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
@@ -35,6 +36,7 @@ import tr.org.lider.entities.UserSessionImpl;
 import tr.org.lider.ldap.DNType;
 import tr.org.lider.ldap.LDAPServiceImpl;
 import tr.org.lider.ldap.LdapEntry;
+import tr.org.lider.ldap.LdapFilterUtils;
 import tr.org.lider.ldap.LdapSearchFilterAttribute;
 import tr.org.lider.ldap.SearchFilterEnum;
 import tr.org.lider.message.service.IMessagingService;
@@ -106,9 +108,14 @@ public class IPAddressRegistrationSubscriberImpl implements IRegistrationSubscri
 			}
 
 			// Try to find agent LDAP entry
-			final List<LdapEntry> entries = ldapService.search(configurationService.getAgentLdapJidAttribute(), jid,
-					new String[] { configurationService.getAgentLdapJidAttribute() });
-			LdapEntry entry = entries != null && !entries.isEmpty() ? entries.get(0) : null;
+			// only an agent entry: a user may have the same name
+			LdapEntry entry = AgentEntryFinder.findAgent(jid, ldapService, configurationService);
+
+			if (entry == null && AgentEntryFinder.isNameTaken(jid, ldapService, configurationService)) {
+				logger.warn("Registration of {} rejected, the name belongs to another LDAP entry", jid);
+				return new RegistrationResponseMessageImpl(StatusCode.NOT_AUTHORIZED,
+						"Name is already used by another LDAP entry", null, null, new Date());
+			}
 			if (entry != null) {
 				alreadyExists = true;
 				dn = entry.getDistinguishedName();
@@ -189,7 +196,7 @@ public class IPAddressRegistrationSubscriberImpl implements IRegistrationSubscri
 					dn = createEntryDN(message, configurationService.getAgentLdapBaseDn());
 				}
 
-				logger.info("Creating LDAP entry: {} with password: {}",new Object[] { message.getFrom(), message.getPassword() });
+				logger.info("Creating LDAP entry: {}", message.getFrom());
 				// Create new agent LDAP entry.
 				ldapService.addEntry(dn, computeAttributes(jid, message.getPassword()));
 				logger.info("Agent LDAP entry {} created successfully!", dn);
@@ -230,7 +237,7 @@ public class IPAddressRegistrationSubscriberImpl implements IRegistrationSubscri
 							agent.getJid(), 
 							false, 
 							dn,
-							message.getPassword(), 
+							AgentPasswordStorage.recordValue(message.getPassword()), 
 							message.getHostname(), 
 							message.getIpAddresses(), 
 							message.getMacAddresses(), 
@@ -240,7 +247,7 @@ public class IPAddressRegistrationSubscriberImpl implements IRegistrationSubscri
 							null,
 							AgentStatus.Active,
 							(Set<AgentPropertyImpl>) agent.getProperties(),
-							(Set<UserSessionImpl>) agent.getSessions(),directoryServer);
+							(Set<UserSessionImpl>) agent.getSessions(),directoryServer, agent.getCreatedBy(), userName);
 					if (message.getData() != null) {
 						for (Entry<String, Object>  entryy : message.getData().entrySet()) {
 							if (entryy.getKey() != null && entryy.getValue() != null) {
@@ -250,25 +257,31 @@ public class IPAddressRegistrationSubscriberImpl implements IRegistrationSubscri
 						}
 					}
 					// Update agentDatabase.
-					logger.info("Updating agentJid: {} with password: {} in database",new Object[] {agent.getJid(), message.getPassword()});
+					logger.info("Updating agentJid: {} in database", agent.getJid());
 					agentDao.save(agent);
 					logger.info("Agent Database {} updated successfully!", agent.getJid());
 					// Update agent LDAP entry
-					logger.info("Updating LDAP entry: {} with password: {}",new Object[] { message.getFrom(), message.getPassword() });
-					ldapService.updateEntry(dn, "userPassword", message.getPassword());
+					logger.info("Updating LDAP entry: {}", message.getFrom());
+					ldapService.updateEntry(dn, "userPassword", AgentPasswordStorage.ldapValue(message.getPassword()));
 					logger.info("Agent LDAP entry {} updated successfully!", dn);
 				} else {
 					logger.info("{} Already exist in Database ",new Object[] {agent.getJid()});
 				}
 			} else {
 				alreadyExists = false;
+				// An agent entry left without a record (deleted on Lider while LDAP kept it) takes the new password:
+				// agents no longer come back with the same password made from the MAC address (ZA-26122214001)
+				if (entry != null && entry.getType() == DNType.AHENK) {
+					logger.info("Updating LDAP entry {} left without an agent record", dn);
+					ldapService.updateEntry(dn, "userPassword", AgentPasswordStorage.ldapValue(message.getPassword()));
+				}
 				// Create new agent database record
 				logger.debug("Creating new agent record in database.");
-				AgentImpl agentImpl = new AgentImpl(null, jid, false, dn, message.getPassword(), 
+				AgentImpl agentImpl = new AgentImpl(null, jid, false, dn, AgentPasswordStorage.recordValue(message.getPassword()), 
 						message.getHostname(), 
 						message.getIpAddresses(),  
 						message.getMacAddresses(),
-						new Date(), null, false,null,AgentStatus.Active, null, null,directoryServer);
+						new Date(), null, false,null,AgentStatus.Active, null, null,directoryServer, userName, null);
 				if (message.getData() != null) {
 					for (Entry<String, Object> entryy : message.getData().entrySet()) {
 						if (entryy.getKey() != null && entryy.getValue() != null) {
@@ -341,12 +354,11 @@ public class IPAddressRegistrationSubscriberImpl implements IRegistrationSubscri
 			}
 
 			// Check if agent LDAP entry already exists
-			final List<LdapEntry> entry = ldapService.search(configurationService.getAgentLdapJidAttribute(), jid,
-					new String[] { configurationService.getAgentLdapJidAttribute() });
+			final LdapEntry entry = AgentEntryFinder.findAgent(jid, ldapService, configurationService);
 			String dn=null;
 			// Delete agent LDAP entry
-			if (entry != null && !entry.isEmpty()) {
-				dn = entry.get(0).getDistinguishedName();
+			if (entry != null) {
+				dn = entry.getDistinguishedName();
 				ldapService.deleteEntry(dn);
 			}
 
@@ -428,12 +440,13 @@ public class IPAddressRegistrationSubscriberImpl implements IRegistrationSubscri
 	 * @param password
 	 * @return
 	 */
-	private Map<String, String[]> computeAttributes(final String jid, final String password) {
+	private Map<String, String[]> computeAttributes(final String jid, final String password)
+			throws NoSuchAlgorithmException {
 		Map<String, String[]> attributes = new HashMap<String, String[]>();
 		attributes.put("objectClass", configurationService.getAgentLdapObjectClasses().split(","));
 		attributes.put(configurationService.getAgentLdapIdAttribute(), new String[] { jid });
 		attributes.put(configurationService.getAgentLdapJidAttribute(), new String[] { jid });
-		attributes.put("userPassword", new String[] { password });
+		attributes.put("userPassword", new String[] { AgentPasswordStorage.ldapValue(password) });
 		// FIXME remove this line, after correcting LDAP schema!
 		attributes.put("owner", new String[] { "ou=Ahenkler,dc=liderahenk,dc=org" });
 		return attributes;
@@ -441,7 +454,7 @@ public class IPAddressRegistrationSubscriberImpl implements IRegistrationSubscri
 
 	private LdapEntry getUserFromLdap(String userName, String userPassword) throws LdapException {
 		LdapEntry user = null;
-		String filter= "(&(uid=$1))".replace("$1", userName);
+		String filter= "(&(uid=$1))".replace("$1", LdapFilterUtils.escape(userName));
 		List<LdapEntry> ldapEntries  = ldapService.findSubEntries(filter,
 				new String[] { "*" }, SearchScope.SUBTREE);
 

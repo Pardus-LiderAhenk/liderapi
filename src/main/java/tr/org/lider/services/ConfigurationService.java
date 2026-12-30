@@ -1,5 +1,7 @@
 package tr.org.lider.services;
 
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -12,7 +14,9 @@ import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import tr.org.lider.entities.ConfigImpl;
 import tr.org.lider.messaging.enums.DomainType;
@@ -22,6 +26,8 @@ import tr.org.lider.messaging.messages.FileServerConf;
 import tr.org.lider.models.ConfigParams;
 import tr.org.lider.models.RegistrationTemplateType;
 import tr.org.lider.repositories.ConfigRepository;
+import tr.org.lider.security.SecretCipher;
+import tr.org.lider.security.SecretCipher.UndecryptableSecretException;
 
 /**
  * Service for getting configuration parameters from database.
@@ -41,6 +47,15 @@ public class ConfigurationService {
 	@Autowired
 	private Environment env;
 
+	@Autowired
+	private SecretCipher secretCipher;
+
+	/** fields of liderConfigParams kept encrypted in the database */
+	static final List<String> SECRET_FIELDS = Collections.unmodifiableList(Arrays.asList(
+			"ldapPassword", "xmppPassword", "fileServerPassword", "mailPassword", "adAdminPassword"));
+
+	private final ObjectMapper mapper = new ObjectMapper();
+
 	//for singleton
 	private static ConfigParams configParams;
 
@@ -56,11 +71,10 @@ public class ConfigurationService {
 		Optional<ConfigImpl> configImpl = findByName("liderConfigParams");
 		if(configImpl.isPresent()) {
 			try {
-				ObjectMapper mapper = new ObjectMapper();
-				String jsonString = mapper.writeValueAsString(cParams);
+				String jsonString = toStoredJson(cParams);
 				configImpl.get().setValue(jsonString);
 				ConfigImpl updatedConfigImpl = configRepository.save(configImpl.get());
-				configParams = mapper.readValue(updatedConfigImpl.getValue(), ConfigParams.class);
+				configParams = fromStoredJson(updatedConfigImpl.getValue());
 				configParams.setAllowVNCConnectionWithoutPermission(getAllowVNCConnectionWithoutPermission());
 				configParams.setAllowDynamicDNSUpdate(getAllowDynamicDNSUpdate());
 				return configParams;
@@ -104,9 +118,8 @@ public class ConfigurationService {
 	public ConfigParams getConfigParams() {
 		if (configParams == null) {
 			try {
-				ObjectMapper mapper = new ObjectMapper();
 				if(findByName("liderConfigParams").isPresent()) {
-					configParams = mapper.readValue(findByName("liderConfigParams").get().getValue(), ConfigParams.class);
+					configParams = fromStoredJson(findByName("liderConfigParams").get().getValue());
 					configParams.setAllowVNCConnectionWithoutPermission(getAllowVNCConnectionWithoutPermission());
 					configParams.setXmppBoshAddress("http://"+configParams.getXmppHost()+":5280/bosh");
 					return configParams;
@@ -123,8 +136,23 @@ public class ConfigurationService {
 		}
 	}
 	
+	/** a copy for the settings page: the cached parameters keep their passwords */
 	public ConfigParams getConfigParamasNoPassword() {
-		ConfigParams noPassword = getConfigParams();
+		return withoutPasswords(getConfigParams());
+	}
+
+	/** a copy of params without the service passwords, for answers to the browser */
+	public ConfigParams withoutPasswords(ConfigParams params) {
+		if (params == null) {
+			return null;
+		}
+		ConfigParams noPassword;
+		try {
+			noPassword = mapper.readValue(mapper.writeValueAsString(params), ConfigParams.class);
+		} catch (JsonProcessingException e) {
+			logger.error("Configuration parameters could not be copied: {}", e.getMessage());
+			return null;
+		}
 		noPassword.setAdAdminPassword(null);
 		noPassword.setLdapPassword(null);
 		noPassword.setXmppPassword(null);
@@ -132,6 +160,101 @@ public class ConfigurationService {
 		noPassword.setMailPassword(null);
 		
 		return noPassword;
+	}
+
+	private boolean encryptionEnabled() {
+		return env.getProperty("lider.encryption.enabled", Boolean.class, true);
+	}
+
+	/** JSON for the database: passwords encrypted, or plain when lider.encryption.enabled=false */
+	private String toStoredJson(ConfigParams params) throws JsonProcessingException {
+		ObjectNode tree = mapper.valueToTree(params);
+		boolean encrypt = encryptionEnabled();
+		for (String field : SECRET_FIELDS) {
+			JsonNode value = tree.get(field);
+			if (value != null && value.isTextual()) {
+				tree.put(field, encrypt ? secretCipher.encrypt(value.asText()) : plainOrStored(field, value.asText()));
+			}
+		}
+		return mapper.writeValueAsString(tree);
+	}
+
+	/** parameters with plain passwords; a password this installation cannot decrypt becomes null */
+	private ConfigParams fromStoredJson(String json) throws JsonProcessingException {
+		JsonNode tree = mapper.readTree(json);
+		if (tree instanceof ObjectNode) {
+			ObjectNode object = (ObjectNode) tree;
+			for (String field : SECRET_FIELDS) {
+				JsonNode value = object.get(field);
+				if (value != null && value.isTextual() && SecretCipher.isEncrypted(value.asText())) {
+					try {
+						object.put(field, secretCipher.decrypt(value.asText()));
+					} catch (UndecryptableSecretException e) {
+						object.putNull(field);
+						logger.error("{} in liderConfigParams could not be decrypted: {}. lider.encryption.key or jwt.secret "
+								+ "in /etc/lider/lider.properties may have changed. Enter the password again in the settings page.",
+								field, e.getMessage());
+					}
+				}
+			}
+		}
+		return mapper.treeToValue(tree, ConfigParams.class);
+	}
+
+	private String plainOrStored(String field, String value) {
+		try {
+			return secretCipher.decrypt(value);
+		} catch (UndecryptableSecretException e) {
+			logger.error("{} in liderConfigParams could not be decrypted and is kept as it is: {}", field, e.getMessage());
+			return value;
+		}
+	}
+
+	/**
+	 * Encrypts the passwords of liderConfigParams written by older versions, or with
+	 * lider.encryption.enabled=false stores them as plain text again (for going back to 3.5.x).
+	 * Called once at start up.
+	 */
+	public void migrateSecrets() {
+		Optional<ConfigImpl> stored = findByName("liderConfigParams");
+		if (!stored.isPresent()) {
+			return;
+		}
+		try {
+			JsonNode tree = mapper.readTree(stored.get().getValue());
+			if (!(tree instanceof ObjectNode)) {
+				return;
+			}
+			ObjectNode object = (ObjectNode) tree;
+			boolean encrypt = encryptionEnabled();
+			int changed = 0;
+			for (String field : SECRET_FIELDS) {
+				JsonNode value = object.get(field);
+				if (value == null || !value.isTextual() || value.asText().isEmpty()) {
+					continue;
+				}
+				String text = value.asText();
+				if (encrypt && !SecretCipher.isEncrypted(text)) {
+					object.put(field, secretCipher.encrypt(text));
+					changed++;
+				} else if (!encrypt && SecretCipher.isEncrypted(text)) {
+					String plain = plainOrStored(field, text);
+					if (!plain.equals(text)) {
+						object.put(field, plain);
+						changed++;
+					}
+				}
+			}
+			if (changed > 0) {
+				stored.get().setValue(mapper.writeValueAsString(object));
+				configRepository.save(stored.get());
+				configParams = null;
+				logger.info(encrypt ? "{} passwords in liderConfigParams were encrypted"
+						: "{} passwords in liderConfigParams were stored as plain text (lider.encryption.enabled=false)", changed);
+			}
+		} catch (JsonProcessingException e) {
+			logger.error("Passwords in liderConfigParams could not be checked: {}", e.getMessage());
+		}
 	}
 
 	//if user logins to system recreate config params
@@ -214,6 +337,15 @@ public class ConfigurationService {
 	public String getUserLdapUidAttribute() {
 		return getConfigParams().getUserLdapUidAttribute();
 	}
+
+	// public String getUserFromADForLogin() {
+	// 	String getUserFromADForLogin = env.getProperty("user.ldap.uid.attribute");
+	// 	if (getUserFromADForLogin != null && !getUserFromADForLogin.isEmpty()) {
+	// 		return getUserFromADForLogin;
+	// 	}
+	// 	return getConfigParams().getUserFromADForLogin();
+	// }
+
 
 	public String getUserLdapPrivilegeAttribute() {
 		return getConfigParams().getUserLdapPrivilegeAttribute();
@@ -473,6 +605,10 @@ public class ConfigurationService {
 
 	public Boolean getAdAllowSelfSignedCert() {
 		return getConfigParams().getAdAllowSelfSignedCert();
+	}
+
+	public String getAdCaCertificate() {
+		return getConfigParams().getAdCaCertificate();
 	}
 
 	public Boolean getDisableLocalUser() {

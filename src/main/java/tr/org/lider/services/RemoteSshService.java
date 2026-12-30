@@ -18,24 +18,10 @@ import com.jcraft.jsch.Session;
 @Service
 public class RemoteSshService {
 
-	Logger logger = LoggerFactory.getLogger(RemoteSshService.class);
-	
-	private String host;
-	private String user;
-	private String password;
-	
-	public RemoteSshService() {
-		// TODO Auto-generated constructor stub
-	}
-	
-	public RemoteSshService(String host, String user, String password) {
-		super();
-		this.host = host;
-		this.user = user;
-		this.password = password;
-	}
+	// One instance serves all requests: the host, user and password of a request must not be kept in fields
+	private static final Logger logger = LoggerFactory.getLogger(RemoteSshService.class);
 
-	public Session getSession() {
+	public Session getSession(String host, String user, String password) {
 		try {
 			java.util.Properties config = new java.util.Properties();
 			config.put("StrictHostKeyChecking", "no");
@@ -65,12 +51,12 @@ public class RemoteSshService {
 		}
 	}
 	
-	public String executeCommand(String command) throws Exception {
+	public String executeCommand(String host, String user, String password, String command) throws Exception {
 		logger.info("Remote Ssh execution command {}", command);
-		Session session=getSession();
+		Session session=getSession(host, user, password);
 		
 		if(session==null) {
-			return getHost()+ " Sunucuya Erişilirken Hata oluştu..Lütfen Sunucu Ip veya SSH erişimini kontrol ediniz.. " ;
+			return host+ " Sunucuya Erişilirken Hata oluştu..Lütfen Sunucu Ip veya SSH erişimini kontrol ediniz.. " ;
 		}
 		
 		Channel channel = null;
@@ -118,29 +104,5 @@ public class RemoteSshService {
 		logger.info("Remote Ssh execution command result {}", commandResult);
 
 		return commandResult;
-	}
-
-	public String getHost() {
-		return host;
-	}
-
-	public void setHost(String host) {
-		this.host = host;
-	}
-
-	public String getUser() {
-		return user;
-	}
-
-	public void setUser(String user) {
-		this.user = user;
-	}
-
-	public String getPassword() {
-		return password;
-	}
-
-	public void setPassword(String password) {
-		this.password = password;
 	}
 }

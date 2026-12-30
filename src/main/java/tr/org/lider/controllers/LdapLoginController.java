@@ -37,6 +37,7 @@ import tr.org.lider.ldap.LDAPServiceImpl;
 import tr.org.lider.ldap.LdapEntry;
 import tr.org.lider.ldap.LdapSearchFilterAttribute;
 import tr.org.lider.ldap.SearchFilterEnum;
+import tr.org.lider.repositories.PluginTaskRepository;
 import tr.org.lider.services.AgentService;
 import tr.org.lider.services.ConfigurationService;
 import tr.org.lider.services.TaskService;
@@ -67,6 +68,9 @@ public class LdapLoginController {
 	
 	@Autowired
 	public TaskService taskService;
+	
+	@Autowired
+	private PluginTaskRepository pluginTaskRepository;
 	
 //	get directory server(Active Directory and OpenLDAP) configurations method for ldap-login task
 	@Operation(summary = "Gets Active directory or OpenLDAO directory server", description = "", tags = { "ldap-login-service" })
@@ -132,12 +136,22 @@ public class LdapLoginController {
 	@Operation(summary = "Returns ldap-login plugin", description = "", tags = { "ldap-login-service" })
 	@ApiResponses(value = { 
 			  @ApiResponse(responseCode = "200", description = ""),
+			  @ApiResponse(responseCode = "403",description = "The user or the command does not have the login manager role"),
 			  @ApiResponse(responseCode = "417",description = "Could not retrieve ldap-login plugin. Unexpected error occured",
 		  		 content = @Content(schema = @Schema(implementation = String.class))) })
+	@Secured({RoleConstants.ROLE_ADMIN, RoleConstants.ROLE_LOGIN_MANAGER})
 	@PostMapping(value = "/task/execute")
 	public ResponseEntity<IRestResponse>  executeTask(@RequestBody PluginTask requestBody, HttpServletRequest request)
 			throws UnsupportedEncodingException {
 		if (requestBody.getPlugin().getName().equals("ldap-login")) {
+			List<PluginTask> storedTask = pluginTaskRepository.findByCommandId(requestBody.getCommandId());
+			// Only the commands of this role can be sent from here, like in TaskController
+			if (storedTask.isEmpty() || !RoleConstants.ROLE_LOGIN_MANAGER.equals(storedTask.get(0).getRole())) {
+				logger.warn("CommandId '{}' is rejected on endpoint '/api/ldap-login/task/execute'", requestBody.getCommandId());
+				return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+			}
+			// The database is case insensitive, continue with the original form of the command id
+			requestBody.setCommandId(storedTask.get(0).getCommandId());
 			if (requestBody.getCommandId().equals("EXECUTE_AD_LOGIN")) {
 				Map<String, Object> parameterMap = requestBody.getParameterMap();
 				parameterMap.put("ad_username", configurationService.getAdAdminUserName());

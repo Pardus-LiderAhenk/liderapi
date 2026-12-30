@@ -35,6 +35,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import tr.org.lider.messaging.messages.TaskStatusMessageImpl;
 import tr.org.lider.messaging.subscribers.ITaskStatusSubscriber;
+import tr.org.lider.utils.SensitiveDataMasker;
 
 
 /**
@@ -76,7 +77,7 @@ public class TaskStatusListener implements StanzaListener, StanzaFilter {
 			if (packet instanceof Message) {
 
 				Message msg = (Message) packet;
-				logger.info("Task status message received from => {}, body => {}", msg.getFrom(), msg.getBody());
+				logger.info("Task status message received from => {}, body => {}", msg.getFrom(), SensitiveDataMasker.mask(msg.getBody()));
 
 				ObjectMapper mapper = new ObjectMapper();
 				mapper.setDateFormat(new SimpleDateFormat("dd-MM-yyyy HH:mm"));

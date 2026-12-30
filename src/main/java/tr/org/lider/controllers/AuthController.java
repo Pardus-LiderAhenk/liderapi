@@ -8,15 +8,14 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.authentication.AccountStatusException;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
-import org.springframework.security.authentication.DisabledException;
-import org.springframework.security.authentication.LockedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.web.bind.annotation.CrossOrigin;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -47,7 +46,6 @@ import tr.org.lider.mail.OTPService;
 @RestController
 @RequestMapping("/api/auth")
 @Tag(name = "authenticate", description = "Authentication Rest Service")
-@CrossOrigin(origins = "*", maxAge = 3600)
 public class AuthController {
 
     private static final Logger logger = LoggerFactory.getLogger(AuthController.class);
@@ -89,7 +87,8 @@ public class AuthController {
     @Operation(summary = "User Sign-In", description = "Authenticate user and issue JWT.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Authentication successful."),
-            @ApiResponse(responseCode = "400", description = "Authentication failed.", content = @Content(schema = @Schema(implementation = String.class))),
+            @ApiResponse(responseCode = "400", description = "Invalid request."),
+            @ApiResponse(responseCode = "401", description = "Invalid username or password.", content = @Content(schema = @Schema(implementation = String.class))),
             @ApiResponse(responseCode = "500", description = "Internal Server Error.", content = @Content(schema = @Schema(implementation = String.class)))
     })
     public ResponseEntity<?> authenticateUser(@Valid @RequestBody LoginParams loginParams) {
@@ -121,7 +120,7 @@ public class AuthController {
                 return ResponseEntity.ok(new JwtResponse(jwt, userPrincipal.getUsername(), refreshToken.getToken()));
             }
         } catch (AuthenticationException ex) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(ex.getMessage());
+            return handleAuthenticationException(ex, loginParams.getUsername());
         }
     }
 
@@ -129,7 +128,8 @@ public class AuthController {
     @Operation(summary = "Verify OTP", description = "Verify OTP and issue JWT token upon successful verification.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "JWT issued successfully."),
-            @ApiResponse(responseCode = "400", description = "Invalid OTP or credentials."),
+            @ApiResponse(responseCode = "400", description = "Invalid request or OTP."),
+            @ApiResponse(responseCode = "401", description = "Invalid username or password."),
             @ApiResponse(responseCode = "500", description = "Internal Server Error.")
     })
     public ResponseEntity<?> verifyOtp(@Valid @RequestBody LoginParams loginParams, @RequestParam String otp) {
@@ -162,7 +162,8 @@ public class AuthController {
     @Operation(summary = "Logout", description = "Log out the user and invalidate all their tokens.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "User logged out successfully."),
-            @ApiResponse(responseCode = "400", description = "Invalid request."),
+            @ApiResponse(responseCode = "401", description = "Authentication required."),
+            @ApiResponse(responseCode = "403", description = "The username is not of the logged in user."),
             @ApiResponse(responseCode = "500", description = "Internal Server Error.")
     })
     public ResponseEntity<?> logout(@RequestParam(required = false) String username) {
@@ -172,7 +173,12 @@ public class AuthController {
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("No authenticated user found.");
             }
 
-            String currentUsername = username != null ? username : authentication.getName();
+            String currentUsername = authentication.getName();
+            // The console sends the uid of LDAP, the token keeps the name as it was typed at login
+            if (username != null && !username.equalsIgnoreCase(currentUsername)) {
+                logger.warn("Logout denied. User: {} Target user: {}", currentUsername, username.replaceAll("[\\r\\n]", "_"));
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Only own sessions can be closed.");
+            }
 
             refreshTokenService.deleteAllRefreshTokensForUser(currentUsername);
 
@@ -287,18 +293,12 @@ public class AuthController {
     }
 
     private ResponseEntity<String> handleAuthenticationException(AuthenticationException ex, String username) {
-        if (ex instanceof BadCredentialsException) {
-            logger.warn("Invalid credentials for username: {}", username);
+        if (ex instanceof BadCredentialsException || ex instanceof UsernameNotFoundException
+                || ex instanceof AccountStatusException) {
+            logger.warn("Authentication rejected for username: {}. Reason: {}", username, ex.getClass().getSimpleName());
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Invalid username or password.");
-        } else if (ex instanceof LockedException) {
-            logger.warn("Account locked for username: {}", username);
-            return ResponseEntity.status(HttpStatus.LOCKED).body("User account is locked.");
-        } else if (ex instanceof DisabledException) {
-            logger.warn("Account disabled for username: {}", username);
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("User account is disabled.");
-        } else {
-            logger.error("Authentication failed for username: {}. Reason: {}", username, ex.getMessage());
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body("Authentication failed.");
         }
+        logger.error("Authentication failed for username: {}. Reason: {}", username, ex.getMessage());
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body("Authentication failed.");
     }
 }

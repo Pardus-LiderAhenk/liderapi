@@ -1,5 +1,6 @@
 package tr.org.lider.controllers;
 
+import java.security.cert.CertificateException;
 import java.io.UnsupportedEncodingException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -19,7 +20,6 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
@@ -34,14 +34,13 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import tr.org.lider.entities.OperationType;
 import tr.org.lider.ldap.DNType;
-import tr.org.lider.ldap.LDAPServiceImpl;
 import tr.org.lider.ldap.LdapEntry;
 import tr.org.lider.ldap.LdapSearchFilterAttribute;
 import tr.org.lider.ldap.SearchFilterEnum;
 import tr.org.lider.models.PolicyExecutionRequestImpl;
 import tr.org.lider.models.PolicyResponse;
-import tr.org.lider.security.CustomPasswordEncoder;
 import tr.org.lider.services.AdService;
+import tr.org.lider.services.AdTlsSettings;
 import tr.org.lider.services.ConfigurationService;
 import tr.org.lider.services.OperationLogService;
 import tr.org.lider.services.PolicyService;
@@ -63,9 +62,6 @@ public class AdController {
 	private AdService service;
 
 	@Autowired
-	private LDAPServiceImpl ldapService;
-
-	@Autowired
 	private ConfigurationService configurationService;
 
 	@Autowired
@@ -73,9 +69,6 @@ public class AdController {
 
 	@Autowired
 	private PolicyService policyService;
-
-	@Autowired
-	private CustomPasswordEncoder customPasswordEncoder;
 
 	@Operation(summary = "Get Ldap list domain entry", description = "")
 	@ApiResponses(value = { @ApiResponse(responseCode = "200", description = "Ldap list exists"),
@@ -397,249 +390,6 @@ public class AdController {
 		return ResponseEntity.status(HttpStatus.OK).body(results);
 	}
 
-	@Operation(summary = "User created from ad to ldap.", description = "User created from ad to ldap.")
-	@ApiResponses(value = { @ApiResponse(responseCode = "200", description = "User created from ad to ldap."),
-			@ApiResponse(responseCode = "417", description = "A new user could not be created. Unexpected error occured.", content = @Content(schema = @Schema(implementation = String.class))) })
-	@PostMapping(value = "/sync-user-from-ad-to-ldap")
-	public ResponseEntity<List<LdapEntry>> syncUserFromAd2Ldap(HttpServletRequest request,
-			@RequestBody LdapEntry selectedLdapDn) {
-		logger.info("SYNC AD to LDAP starting.. Sync to LDAP OU =" + selectedLdapDn.getDistinguishedName());
-		String filter = "(objectClass=organizationalUnit)";
-		List<LdapEntry> existUserList = new ArrayList<>();
-		try {
-			// getting ldap ou, userss added this ou
-			List<LdapEntry> selectedLdapEntryList = ldapService.findSubEntries(selectedLdapDn.getDistinguishedName(),
-					filter, new String[] { "*" }, SearchScope.OBJECT);
-
-			String adfilter = "(objectclass=organizationalPerson)";
-			/**
-			 * selectedLdapDn.getChildEntries() holds users that they will add to ldap
-			 */
-			for (LdapEntry adUserEntry : selectedLdapDn.getChildEntries()) {
-				// getting users from AD
-				List<LdapEntry> adUserList = service.findSubEntries(adUserEntry.getDistinguishedName(), adfilter,
-						new String[] { "*" }, SearchScope.OBJECT);
-
-				if (adUserList != null && adUserList.size() > 0) {
-					LdapEntry adUser = adUserList.get(0);
-					String sAMAccountName = adUser.getAttributesMultiValues().get("sAMAccountName")[0];
-					String CN = adUser.getAttributesMultiValues().get("cn")[0];
-
-					List<LdapEntry> adUserListForCheck = ldapService.findSubEntries(
-							ldapService.getDomainEntry().getDistinguishedName(), "(uid=" + sAMAccountName + ")",
-							new String[] { "*" }, SearchScope.SUBTREE);
-
-					if (adUserListForCheck != null && adUserListForCheck.size() == 0) {
-						addUserToLDAP(selectedLdapEntryList.get(0).getDistinguishedName(), adUser, sAMAccountName,
-								sAMAccountName);
-						operationLogService.saveOperationLog(OperationType.UPDATE, sAMAccountName
-								+ " User has been moved to LDAP" + selectedLdapEntryList.get(0).getDistinguishedName(),
-								null);
-					} else {
-						logger.info("SYNC AD to LDAP.. User exist =" + adUser.getDistinguishedName());
-						existUserList.add(adUser);
-					}
-				}
-			}
-
-		} catch (LdapException e) {
-			e.printStackTrace();
-			logger.error("A new user has not been created. Error: " + e.getMessage());
-			HttpHeaders headers = new HttpHeaders();
-			headers.add("message", "A new user could not be created. Error: " + e.getMessage());
-			return ResponseEntity.status(HttpStatus.EXPECTATION_FAILED).headers(headers).build();
-		}
-		return ResponseEntity.status(HttpStatus.OK).body(existUserList);
-	}
-
-	@Operation(summary = "User has been moved to the lider system.", description = "User has been moved to the lider system.")
-	@ApiResponses(value = {
-			@ApiResponse(responseCode = "200", description = "User has been moved to the lider system."),
-			@ApiResponse(responseCode = "417", description = "User could not be moved to the lider system.Unexpected error occured.", content = @Content(schema = @Schema(implementation = String.class))) })
-	@PostMapping(value = "/move-ad-user-to-ldap")
-	public ResponseEntity<List<LdapEntry>> moveAdUser2Ldap(HttpServletRequest request,
-			@RequestBody LdapEntry selectedLdapDn) {
-
-		List<LdapEntry> existUserList = new ArrayList<>();
-		try {
-			String globalUserOu = configurationService.getUserLdapBaseDn();
-			String adfilter = "(objectclass=organizationalPerson)";
-			/**
-			 * selectedLdapDn.getChildEntries() holds users that they will add to ldap
-			 */
-			for (LdapEntry adUserEntry : selectedLdapDn.getChildEntries()) {
-				// getting users from AD
-				List<LdapEntry> adUserList = service.findSubEntries(adUserEntry.getDistinguishedName(), adfilter,
-						new String[] { "*" }, SearchScope.OBJECT);
-
-				if (adUserList != null && adUserList.size() > 0) {
-					LdapEntry adUser = adUserList.get(0);
-					String sAMAccountName = adUser.getAttributesMultiValues().get("sAMAccountName")[0];
-
-					List<LdapEntry> adUserListForCheck = ldapService.findSubEntries(
-							ldapService.getDomainEntry().getDistinguishedName(), "(uid=" + sAMAccountName + ")",
-							new String[] { "*" }, SearchScope.SUBTREE);
-
-					if (adUserListForCheck != null && adUserListForCheck.size() == 0) {
-						String dn = addUserToLDAP(globalUserOu, adUser, sAMAccountName,
-								customPasswordEncoder.encode(selectedLdapDn.getUserPassword()));
-
-						ldapService.updateEntryAddAtribute(dn, "liderPrivilege", "ROLE_USER");
-						ldapService.updateEntryAddAtribute(dn, "liderPrivilege", "ROLE_ADMIN");
-
-						operationLogService.saveOperationLog(OperationType.MOVE,
-								dn + " User authorization has been given for Lider", null);
-					} else {
-						logger.info("SYNC AD to LDAP.. User exist =" + adUser.getDistinguishedName());
-						existUserList.add(adUser);
-					}
-				}
-			}
-		} catch (LdapException e) {
-			e.printStackTrace();
-			logger.error("User has not been moved to the lider system. Error: " + e.getMessage());
-			HttpHeaders headers = new HttpHeaders();
-			headers.add("message", "User has not been moved to the lider system. Error: " + e.getMessage());
-			return ResponseEntity.status(HttpStatus.EXPECTATION_FAILED).headers(headers).build();
-		}
-		return ResponseEntity.status(HttpStatus.OK).body(existUserList);
-	}
-
-	@Operation(summary = "Add selected AD group to LDAP", description = "")
-	@ApiResponses(value = { @ApiResponse(responseCode = "200", description = "Add selected AD group to LDAP"),
-			@ApiResponse(responseCode = "417", description = "Could not LDAP user group list. Unexpected error occured.", content = @Content(schema = @Schema(implementation = String.class))) })
-	@PostMapping(value = "/sync-group-from-ad-to-ldap")
-	public ResponseEntity<List<LdapEntry>> syncGroupFromAd2Ldap(HttpServletRequest request,
-			@RequestBody LdapEntry selectedLdapDn) {
-		logger.info("SYNC GROUP AD to LDAP starting.. Sync to LDAP OU =" + selectedLdapDn.getDistinguishedName());
-
-		List<LdapEntry> existGroupList = new ArrayList<>();
-		String filter = "(objectClass=organizationalUnit)";
-		try {
-			// getting ldap ou, userss added this ou
-			List<LdapEntry> selectedLdapEntryList = ldapService.findSubEntries(selectedLdapDn.getDistinguishedName(),
-					filter, new String[] { "*" }, SearchScope.OBJECT);
-			String destinationDnLdap = selectedLdapEntryList.get(0).getDistinguishedName();
-			String adGroupfilter = "(objectclass=group)";
-
-			for (LdapEntry adGroupEntry : selectedLdapDn.getChildEntries()) {
-				List<LdapEntry> adGroupList = service.findSubEntries(adGroupEntry.getDistinguishedName(), adGroupfilter,
-						new String[] { "*" }, SearchScope.OBJECT);
-
-				if (adGroupList != null && adGroupList.size() > 0) {
-
-					LdapEntry adGroup = adGroupList.get(0);
-					String cn = adGroup.get("cn");
-					String filterLdapSearch = "(&(objectClass=groupOfNames)(cn=" + cn + "))";
-					List<LdapEntry> adGroupListForCheck = ldapService.findSubEntries(
-							ldapService.getDomainEntry().getDistinguishedName(), filterLdapSearch, new String[] { "*" },
-							SearchScope.SUBTREE);
-
-					if (adGroupListForCheck != null && adGroupListForCheck.size() == 0) {
-
-						// find users of selected member and add this users to ldap user folder(
-						// ou=Users)..
-						String[] memberArr = adGroup.getAttributesMultiValues().get("member");
-						// create temp list to add members for ldap adding
-						List<String> memberDistinguishedNameArr = new ArrayList<>();
-						if (memberArr.length > 0) {
-							for (int i = 0; i < memberArr.length; i++) {
-								String memberDistinguishedName = memberArr[i];
-								String adUserfilter = "(objectclass=organizationalPerson)";
-								/**
-								 * getting ad group member details from AD
-								 */
-								List<LdapEntry> adUserList = service.findSubEntries(memberDistinguishedName,
-										adUserfilter, new String[] { "*" }, SearchScope.OBJECT);
-
-								String sAMAccountName = adUserList.get(0).get("sAMAccountName");
-
-								List<LdapEntry> adUserListForCheck = ldapService.findSubEntries(
-										ldapService.getDomainEntry().getDistinguishedName(),
-										"(uid=" + sAMAccountName + ")", new String[] { "*" }, SearchScope.SUBTREE);
-								/**
-								 * if user isn't in ldap, user can add ldap
-								 */
-								if (adUserListForCheck != null && adUserListForCheck.size() == 0) {
-									String rdn = addUserToLDAP(configurationService.getUserLdapBaseDn(),
-											adUserList.get(0), sAMAccountName, sAMAccountName);
-									memberDistinguishedNameArr.add(rdn);
-								} else {
-									memberDistinguishedNameArr.add(adUserListForCheck.get(0).getDistinguishedName());
-								}
-							}
-						}
-						// add selected AD group to LDAP
-						Map<String, String[]> attributes = new HashMap<String, String[]>();
-						attributes.put("objectClass", new String[] { "top", "groupOfNames", "pardusLider" });
-						attributes.put("cn", new String[] { adGroup.get("cn") });
-						attributes.put("liderGroupType", new String[] { "USER" });
-						attributes.put("description", new String[] { "ADGROUP" });
-						attributes.put("member", memberDistinguishedNameArr.stream().toArray(String[]::new));
-
-						String rdn = "cn=" + adGroup.get("cn") + "," + destinationDnLdap;
-						ldapService.addEntry(rdn, attributes);
-
-						operationLogService.saveOperationLog(OperationType.UPDATE,
-								adGroup.get("cn") + " group has been moved to LDAP "
-										+ selectedLdapEntryList.get(0).getDistinguishedName(),
-								null);
-					} else {
-						logger.info("SYNC AD to LDAP.. Group already exist =" + adGroup.getDistinguishedName());
-						existGroupList.add(adGroup);
-					}
-				}
-			}
-		} catch (Exception e) {
-			e.printStackTrace();
-			logger.error("Could not LDAP user group list. Error: " + e.getMessage());
-			HttpHeaders headers = new HttpHeaders();
-			headers.add("message", "Could not LDAP user group list. Error: " + e.getMessage());
-			return ResponseEntity.status(HttpStatus.EXPECTATION_FAILED).headers(headers).build();
-		}
-		return ResponseEntity.status(HttpStatus.OK).body(existGroupList);
-	}
-
-	private String addUserToLDAP(String destinationDistinguishedName, LdapEntry adUser, String sAMAccountName,
-			String userPassword) throws LdapException {
-		String gidNumber = "9000";
-		int randomInt = (int) (1000000.0 * Math.random());
-		String uidNumber = Integer.toString(randomInt);
-
-		String home = "/home/" + adUser.get("sAMAccountName");
-
-		Map<String, String[]> attributes = new HashMap<String, String[]>();
-
-		attributes.put("objectClass", new String[] { "top", "posixAccount", "person", "pardusLider", "pardusAccount",
-				"organizationalPerson", "inetOrgPerson" });
-		attributes.put("cn", new String[] { adUser.get("givenName") });
-		attributes.put("mail", new String[] { adUser.get("mail") });
-		attributes.put("gidNumber", new String[] { gidNumber });
-		attributes.put("homeDirectory", new String[] { home });
-		if (adUser.get("sn") != null && adUser.get("sn") != "") {
-			attributes.put("sn", new String[] { adUser.get("sn") });
-		} else {
-			logger.info("SN not exist ");
-			attributes.put("sn", new String[] { " " });
-		}
-		attributes.put("uid", new String[] { sAMAccountName });
-		attributes.put("uidNumber", new String[] { uidNumber });
-		attributes.put("loginShell", new String[] { "/bin/bash" });
-		attributes.put("userPassword", new String[] { userPassword });
-		attributes.put("homePostalAddress", new String[] { adUser.get("streetAddress") });
-		attributes.put("employeeType", new String[] { "ADUser" });
-		if (adUser.get("telephoneNumber") != null && adUser.get("telephoneNumber") != "")
-			attributes.put("telephoneNumber", new String[] { adUser.get("telephoneNumber") });
-
-		String rdn = "uid=" + sAMAccountName + "," + destinationDistinguishedName;
-		try {
-			ldapService.addEntry(rdn, attributes);
-		} catch (Exception e) {
-			// TODO: handle exception
-		}
-		return rdn;
-	}
-
 	/**
 	 * update user password
 	 * 
@@ -900,26 +650,47 @@ public class AdController {
 		@ApiResponse(responseCode = "200", description = "AD password verified successfully."),
 		@ApiResponse(responseCode = "401", description = "Unauthorized - invalid AD credentials.", content = @Content(schema = @Schema(implementation = String.class))),
 		@ApiResponse(responseCode = "406", description = "Not Acceptable - missing or empty fields.", content = @Content(schema = @Schema(implementation = String.class))),
+		@ApiResponse(responseCode = "400", description = "Bad Request - the CA certificate of AD cannot be read.", content = @Content(schema = @Schema(implementation = String.class))),
+		@ApiResponse(responseCode = "412", description = "Precondition Failed - the certificate of AD is not verified; no password was sent.", content = @Content(schema = @Schema(implementation = String.class))),
 		@ApiResponse(responseCode = "417", description = "Could not connect AD. Unexpected error occurred.", content = @Content(schema = @Schema(implementation = String.class)))})
 	@PostMapping(value = "/check-ad-connection", produces = MediaType.APPLICATION_JSON_VALUE)
 	public ResponseEntity<Boolean> checkADConnection(
 			@RequestParam String adIpAddress,
 			@RequestParam String adPort,
 			@RequestParam String adAdminUserFullDN,
-			@RequestParam String adAdminPassword) {
+			@RequestParam String adAdminPassword,
+			// TLS settings of the form; a form of before sends none and is checked in clear text, as before
+			@RequestParam(required = false) Boolean adUseSSL,
+			@RequestParam(required = false) Boolean adUseTLS,
+			@RequestParam(required = false) Boolean adAllowSelfSignedCert,
+			@RequestParam(required = false) String adHostName,
+			@RequestParam(required = false) String adCaCertificate) {
 		try {
 			logger.info("Checking AD connection for " + adAdminUserFullDN);
 			
 			if (adIpAddress == null || adIpAddress.isEmpty() || adPort == null || adPort.isEmpty() || adAdminUserFullDN == null || adAdminUserFullDN.isEmpty() || adAdminPassword == null || adAdminPassword.isEmpty()) {
 				return new ResponseEntity<Boolean>(false, HttpStatus.NOT_ACCEPTABLE);
 			}
+			if (adCaCertificate != null && !adCaCertificate.isBlank()) {
+				try {
+					AdTlsSettings.certificates(adCaCertificate);
+				} catch (CertificateException e) {
+					logger.warn("CA certificate of AD in the connection check is refused: {}", e.getMessage());
+					return new ResponseEntity<Boolean>(false, HttpStatus.BAD_REQUEST);
+				}
+			}
 
-			Boolean isAuthenticated = ldapService.authenticate(adIpAddress, adPort, adAdminUserFullDN, adAdminPassword);
-
-			if (isAuthenticated) {
+			AdTlsSettings tls = AdTlsSettings.of(adCaCertificate, adHostName, adIpAddress, adUseSSL, adUseTLS,
+					adAllowSelfSignedCert);
+			switch (service.check(adIpAddress, adPort, adAdminUserFullDN, adAdminPassword, tls)) {
+			case CONNECTED:
 				return new ResponseEntity<Boolean>(true, HttpStatus.OK);
-			} else {
+			case WRONG_CREDENTIALS:
 				return new ResponseEntity<Boolean>(false, HttpStatus.UNAUTHORIZED);
+			case CERTIFICATE_REFUSED:
+				return new ResponseEntity<Boolean>(false, HttpStatus.PRECONDITION_FAILED);
+			default:
+				return new ResponseEntity<Boolean>(false, HttpStatus.EXPECTATION_FAILED);
 			}
 		} catch (Exception e) {
 			logger.error("Could not connect AD. Unexpected error occured.", e);

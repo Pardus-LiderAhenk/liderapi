@@ -10,8 +10,10 @@ import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.web.server.ResponseStatusException;
 
 import tr.org.lider.entities.OperationType;
 import tr.org.lider.entities.ScriptTemplate;
@@ -69,6 +71,11 @@ public class ScriptService {
 	}
 
 	public ScriptTemplate add(ScriptTemplate script) {
+		// save() would overwrite the existing script without an ownership check
+		if (script.getId() != null) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A new script can not have an ID");
+		}
+
 		script.setDeleted(false);
 		script.setIsPublished(false);
 

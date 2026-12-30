@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 
 import tr.org.lider.ldap.LDAPServiceImpl;
 import tr.org.lider.ldap.LdapEntry;
+import tr.org.lider.ldap.LdapFilterUtils;
 import tr.org.lider.ldap.LdapSearchFilterAttribute;
 import tr.org.lider.ldap.SearchFilterEnum;
 
@@ -38,7 +39,7 @@ public class LoginService {
 		try {
 //			List<LdapEntry> ldapEntries = ldapService.search(filterAtt, new String[] { "cn","userPassword","sn" });
 			
-			String filter= "(&(objectClass=pardusAccount)(objectClass=pardusLider)(cn=$1))".replace("$1", userName);
+			String filter= "(&(objectClass=pardusAccount)(objectClass=pardusLider)(cn=$1))".replace("$1", LdapFilterUtils.escape(userName));
 			List<LdapEntry> ldapEntries  = ldapService.findSubEntries(filter,
 					new String[] { "*" }, SearchScope.SUBTREE);
 			

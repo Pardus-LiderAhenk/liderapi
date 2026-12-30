@@ -81,20 +81,41 @@ public class TaskService {
 	@Autowired
 	private TaskSchedulerService taskSchedulerService;
 	
+	@Autowired
+	private TaskParameterValidator taskParameterValidator;
+
+	@Autowired
+	private FileServerConfProvider fileServerConfProvider;
+
 	@PersistenceContext
 	private EntityManager entityManager;
 
 
 	public IRestResponse execute(PluginTask request){
+		return execute(request, null);
+	}
+
+	/**
+	 * @param knownTargets targets found before with findTargets, for a task about entries that are no longer in
+	 *                     LDAP. null to find them now.
+	 */
+	public IRestResponse execute(PluginTask request, List<LdapEntry> knownTargets) {
+
+		try {
+			taskParameterValidator.validateAndNormalize(request);
+		} catch (InvalidTaskParameterException e) {
+			logger.warn("Task {} is rejected: {}", request.getCommandId(), e.getMessage());
+			return responseFactoryService.createResponse(RestResponseStatus.ERROR, e.getMessage());
+		}
 
 		// Getting target entries 
 		/**
 		 * Getting target entries.. selected entries can be group ahenk or organizational unit.
 		 * targetEntries must be only Ahenk. 
-		 * getTargetList method finds all suitable ahenks from selected group or organizational unit
+		 * findTargets method finds all suitable ahenks from selected group or organizational unit
 		 * 
 		 */
-		List<LdapEntry> targetEntries = getTargetList(request);
+		List<LdapEntry> targetEntries = knownTargets != null ? knownTargets : findTargets(request);
 
         if (targetEntries.isEmpty()) {
             return responseFactoryService.createResponse(
@@ -197,7 +218,8 @@ public class TaskService {
 							logger.error(e.getMessage(), e);
 						}
 
-						FileServerConf fileServerConf=request.getPlugin().isUsesFileTransfer() ? configService.getFileServerConf(uid.toLowerCase()) : null;
+						FileServerConf fileServerConf = fileServerConfProvider.forTask(task.getCommandClsId(), uid, task.getId(),
+								isScheduled(task));
 						message= new ExecuteTaskMessageImpl(taskJsonString, uid, new Date(), fileServerConf);
 
 						// TaskStatusUpdateListener in XMPPClientImpl class
@@ -224,7 +246,8 @@ public class TaskService {
 	}
 	
 	
-	private List<LdapEntry> getTargetList(PluginTask request) {
+	/** The clients a task is sent to, only those the logged in user can see in LDAP */
+	public List<LdapEntry> findTargets(PluginTask request) {
 		List<LdapEntry> targetEntries= new ArrayList<>();
 		List <LdapEntry> ldapEntryGroups = new ArrayList<>();
 		List<LdapEntry> selectedtEntries= request.getEntryList();
@@ -290,6 +313,13 @@ public class TaskService {
 		StringBuilder key = new StringBuilder();
 		key.append(pluginName).append(":").append(pluginVersion).append(":").append(commandId);
 		return key.toString().toUpperCase(Locale.ENGLISH);
+	}
+
+	/**
+	 * True when the agent runs the task later by its cron expression.
+	 */
+	static boolean isScheduled(TaskImpl task) {
+		return task.getCronExpression() != null && !task.getCronExpression().isBlank();
 	}
 
 	public String getFullJid(String jid) {

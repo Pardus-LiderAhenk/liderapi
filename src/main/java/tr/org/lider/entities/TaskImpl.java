@@ -25,6 +25,7 @@ import java.util.Date;
 import java.util.Map;
 
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
@@ -45,6 +46,8 @@ import com.fasterxml.jackson.core.JsonParseException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+
+import tr.org.lider.security.EncryptedBlobConverter;
 
 @JsonIgnoreProperties({ "parameterMapBlob" })
 @Entity
@@ -67,6 +70,7 @@ public class TaskImpl implements Serializable {
 
 	@Lob
 	@Column(name = "parameter_map", columnDefinition = "LONGTEXT")
+	@Convert(converter = EncryptedBlobConverter.class)
 	private byte[] parameterMapBlob;
 
 	@Transient

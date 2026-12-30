@@ -92,8 +92,8 @@ public class ExcelExportService {
 		List<Integer> colWidthList = new ArrayList<Integer>();
 		List<String> headers = new ArrayList<String>();
 		
-		Collections.addAll(headers, "", "Bilgisayar Adı","DN", "Durumu","Aktif/Pasif");
-		Collections.addAll(colWidthList, 2500, 3500,8000, 4000,3000);
+		Collections.addAll(headers, "", "Bilgisayar Adı","DN", "Durumu","Aktif/Pasif", "Oluşturan", "Güncelleyen");
+		Collections.addAll(colWidthList, 2500, 3500,8000, 4000,3000, 4000, 4000);
 		for (AgentImpl agent : agents) {
 			if(maxCountOfIPAddresses < agent.getIpAddresses().split(",").length) {
 				maxCountOfIPAddresses = agent.getIpAddresses().split(",").length;
@@ -211,6 +211,14 @@ public class ExcelExportService {
 		        	}
 		        
 		        }
+
+			cell = row.createCell(colCount++);
+			cell.setCellValue(agent.getCreatedBy());
+			cell.setCellStyle(csBordered);
+			
+			cell = row.createCell(colCount++);
+			cell.setCellValue(agent.getUpdatedBy());
+			cell.setCellStyle(csBordered);
 
 			for (int i = 0; i < maxCountOfMacAddresses; i++) {
 				try {

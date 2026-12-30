@@ -11,7 +11,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.fasterxml.jackson.core.JsonGenerationException;
 import com.fasterxml.jackson.databind.JsonMappingException;
@@ -130,6 +132,11 @@ public class PolicyService {
 	}
 
 	public PolicyImpl add(PolicyImpl policy) {
+		// save() would overwrite the existing record
+		if (policy.getId() != null) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A new policy can not have an ID");
+		}
+
 		policy.setCommandOwnerUid(null);
 		PolicyImpl existPolicy = policyRepository.save(policy);
 		existPolicy.setPolicyVersion(existPolicy.getId()+"-"+ 1);

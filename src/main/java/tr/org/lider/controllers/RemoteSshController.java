@@ -58,12 +58,9 @@ public class RemoteSshController {
 				@RequestParam(value="command") String command
 				) {
 			logger.info("Remote Ssh Connection to host {} user {} command {}", host, user, command);
-	    	sshService.setHost(host);
-	    	sshService.setUser(user);
-	    	sshService.setPassword(password);
 	    	
 	    	try {
-				 String result =sshService.executeCommand(command);
+				 String result =sshService.executeCommand(host, user, password, command);
 				 String[] passwordSplit = result.split("\\[");
 				 result = "[" + passwordSplit[passwordSplit.length-1];
 				System.out.println("resultsshhservice");
@@ -94,11 +91,8 @@ public class RemoteSshController {
 			) 
 		{
 		logger.info("Check Remote Ssh Connection to host {} user {} command {}", host, user);
-		sshService.setHost(host);
-		sshService.setUser(user);
-		sshService.setPassword(password);
 		try {
-			Session session =sshService.getSession();
+			Session session =sshService.getSession(host, user, password);
 			if(session !=null) {
 				return ResponseEntity
 						.status(HttpStatus.OK)

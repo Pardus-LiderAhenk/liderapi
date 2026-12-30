@@ -24,7 +24,9 @@ package tr.org.lider.messaging.enums;
  * 
  */
 public enum Protocol {
-	HTTP(1), SSH(2), TORRENT(3);
+	HTTP(1), SSH(2), TORRENT(3),
+	/** to and from Lider itself with a file token of the task (ahenk 2.1.0 and later) */
+	LIDER(4);
 
 	private int id;
 

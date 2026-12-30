@@ -38,13 +38,13 @@ public class TaskSchedulerService {
 	private IMessagingService messagingService;
 	
 	@Autowired
-	private ConfigurationService configService;
-	
-	@Autowired
 	private ConfigurationService configurationService;
 	
 	@Autowired
 	private ResponseFactoryService responseFactoryService;
+
+	@Autowired
+	private FileServerConfProvider fileServerConfProvider;
 	
 	private final Logger logger = org.slf4j.LoggerFactory.getLogger(this.getClass());
 
@@ -73,7 +73,9 @@ public class TaskSchedulerService {
 					commandExecutionRepository.save(executionList.get(i));
 					
 					taskJsonString = taskList.get(0).toString();
-					FileServerConf fileServerConf=taskList.get(0).getPlugin().isUsesFileTransfer() ? configService.getFileServerConf(executionList.get(i).getUid().toLowerCase()) : null;
+					TaskImpl task = taskList.get(0);
+					FileServerConf fileServerConf = fileServerConfProvider.forTask(task.getCommandClsId(),
+							executionList.get(i).getUid(), task.getId(), TaskService.isScheduled(task));
 
 					scheduledMessage = new ExecuteTaskMessageImpl(taskJsonString, executionList.get(i).getUid(), new Date(), fileServerConf);
 					messagingService.sendMessage(scheduledMessage);

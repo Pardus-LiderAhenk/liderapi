@@ -54,7 +54,7 @@ public class AgentService {
 	}
 	
 	public List<AgentImpl> findAgentByHostname(String hostname) {
-        return agentRepository.findByHostname(hostname);
+        return agentRepository.findByHostnameIgnoreCase(hostname);
 	}
 	
 	public List<AgentImpl> findAgentByDn(String agentDn) {

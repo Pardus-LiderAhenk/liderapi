@@ -31,8 +31,10 @@ import org.apache.directory.api.ldap.model.exception.LdapException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import tr.org.lider.entities.AgentImpl;
 import tr.org.lider.entities.CommandExecutionImpl;
 import tr.org.lider.entities.CommandImpl;
 import tr.org.lider.entities.PolicyExceptionImpl;
@@ -46,6 +48,7 @@ import tr.org.lider.messaging.enums.DomainType;
 import tr.org.lider.messaging.messages.ExecutePoliciesMessageImpl;
 import tr.org.lider.messaging.messages.ExecutePolicyImpl;
 import tr.org.lider.messaging.messages.IGetPoliciesMessage;
+import tr.org.lider.repositories.AgentRepository;
 import tr.org.lider.repositories.PolicyRepository;
 import tr.org.lider.services.AdService;
 import tr.org.lider.services.ConfigurationService;
@@ -75,12 +78,24 @@ public class PolicySubscriberImpl implements IPolicySubscriber {
 	
 	@Autowired
 	private PolicyExceptionService policyExceptionService;
+
+	@Autowired
+	private AgentRepository agentRepository;
 //	private IMessageFactory messageFactory;
+
+	@Value("${lider.ad.user.search.attribute:samAccountName}")
+    private String userSearchAttribute;
 
 	@Override
 	public ExecutePoliciesMessageImpl messageReceived(IGetPoliciesMessage message) throws Exception {
 
-		String agentUid = message.getFrom().split("@")[0];
+		// Policies and scripts are sent only to agents registered on Lider.
+		// Anonymous login is open on the XMPP server for the registration.
+		String agentUid = registeredAgentUid(message.getFrom());
+		if (agentUid == null) {
+			logger.warn("Policy request rejected, sender is not a registered agent. From: {}", message.getFrom());
+			return null;
+		}
 		String userUid = message.getUsername();
 		Map<String, String[]> agentPolicyList = message.getPolicyList();
 		//String agentPolicyVersion = message.getAgentPolicyVersion();
@@ -133,18 +148,7 @@ public class PolicySubscriberImpl implements IPolicySubscriber {
 						}
 					}
 				}
- 
-				// Check if one of the plugins use file transfer
-				boolean usesFileTransfer = false;
-				if (sendUserPolicy) {
-					for (ProfileImpl profile : userPolicy.getProfiles()) {
-						if (profile.getPlugin() != null && profile.getPlugin().isUsesFileTransfer()) {
-							usesFileTransfer = true;
-							break;
-						}
-					}
-				}
-				
+
 				boolean isPolicyException = false;
 				if (policyExceptionImpl != null && policyExceptionImpl.size() > 0) {
 					for (int j = 0; j < policyExceptionImpl.size(); j++) {
@@ -161,7 +165,8 @@ public class PolicySubscriberImpl implements IPolicySubscriber {
 					policy.setAgentPolicyExpirationDate(null);
 					policy.setAgentPolicyProfiles(null);
 					policy.setAgentPolicyVersion(null);
-					policy.setFileServerConf(usesFileTransfer ? configurationService.getFileServerConf(agentUid) : null);
+					// Ahenk does not read the file server account from policy messages
+					policy.setFileServerConf(null);
 					policy.setUserCommandExecutionId(userCommandExecutionId);
 					policy.setUsername(userUid);
 					policy.setUserPolicyExpirationDate(sendUserPolicy ? command.getExpirationDate() : null);
@@ -228,6 +233,17 @@ public class PolicySubscriberImpl implements IPolicySubscriber {
 	}
 
 	/**
+	 * Returns the agent name if the sender is an agent of this XMPP service
+	 * that is registered on Lider, otherwise null. The resource part and the
+	 * case of the domain do not matter.
+	 */
+	private String registeredAgentUid(String from) {
+		String serviceName = configurationService.getXmppServiceName();
+		AgentImpl agent = RegisteredAgentVerifier.registeredAgent(from, serviceName, agentRepository);
+		return agent == null ? null : RegisteredAgentVerifier.agentName(from, serviceName);
+	}
+
+	/**
 	 * Find user DN by given UID
 	 * 
 	 * @param userUid
@@ -239,8 +255,13 @@ public class PolicySubscriberImpl implements IPolicySubscriber {
 		
 		if(configurationService.getDomainType().equals(DomainType.ACTIVE_DIRECTORY)) {
 
+			// String userIdentifierAttribute = configurationService.getUserFromADForLogin();
+			// if (userIdentifierAttribute == null || userIdentifierAttribute.trim().isEmpty()) {
+			// 	userIdentifierAttribute = "sAMAccountName";
+			// }
+
 			List<LdapSearchFilterAttribute> filterAttributes = new ArrayList<LdapSearchFilterAttribute>();
-			filterAttributes.add(new LdapSearchFilterAttribute("sAMAccountName", userUid, SearchFilterEnum.EQ));
+			filterAttributes.add(new LdapSearchFilterAttribute(userSearchAttribute, userUid, SearchFilterEnum.EQ));
 			
 			List<LdapEntry> users= adService.search(adService.getADDomainName(),filterAttributes, new String[] {"*"});
 			if(users.size()>0) {

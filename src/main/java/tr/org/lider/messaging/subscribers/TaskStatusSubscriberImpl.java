@@ -1,10 +1,14 @@
 package tr.org.lider.messaging.subscribers;
 
+import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Dictionary;
 import java.util.Hashtable;
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,6 +31,7 @@ import tr.org.lider.models.TaskStatusNotificationImpl;
 import tr.org.lider.repositories.AgentRepository;
 import tr.org.lider.repositories.CommandExecutionRepository;
 import tr.org.lider.repositories.CommandExecutionResultRepository;
+import tr.org.lider.services.AgentFileStore;
 import tr.org.lider.services.ConfigurationService;
 import tr.org.lider.utils.FileCopyUtils;
 
@@ -39,6 +44,11 @@ public class TaskStatusSubscriberImpl implements ITaskStatusSubscriber {
 
 	private static Logger logger = LoggerFactory.getLogger(TaskStatusSubscriberImpl.class);
 
+	/**
+	 * Ahenk names the files it sends with their MD5 digest.
+	 */
+	private static final Pattern MD5_DIGEST = Pattern.compile("[a-fA-F0-9]{32}");
+
 	@Autowired
 	private AgentRepository agentRepository;
 
@@ -50,6 +60,9 @@ public class TaskStatusSubscriberImpl implements ITaskStatusSubscriber {
 
 	@Autowired
 	private ConfigurationService configurationService;
+
+	@Autowired
+	private AgentFileStore agentFileStore;
 
 	@Autowired
 	private IMessagingService messagingService;
@@ -112,15 +125,19 @@ public class TaskStatusSubscriberImpl implements ITaskStatusSubscriber {
 						if (ContentType.getFileContentTypes().contains(message.getContentType())) {
 							// Agent must have sent a file before this message! Find
 							// the file by its MD5 digest.
-							String filePath = configurationService.getFileServerAgentFilePath().replaceFirst("\\{0\\}",
-									jid.toLowerCase());
-							if (!filePath.endsWith("/"))
-								filePath += "/";
-							filePath += message.getResponseData().get("md5").toString();
-							byte[] data = new FileCopyUtils().copyFile(configurationService.getFileServerHost(),
-									configurationService.getFileServerPort(),
-									configurationService.getFileServerUsername(),
-									configurationService.getFileServerPassword(), filePath, "/tmp/lider");
+							Object md5 = message.getResponseData() != null ? message.getResponseData().get("md5") : null;
+							byte[] data = null;
+							if (isValidMd5(md5)) {
+								String filePath = configurationService.getFileServerAgentFilePath().replaceFirst("\\{0\\}",
+										jid.toLowerCase());
+								if (!filePath.endsWith("/"))
+									filePath += "/";
+								filePath += md5.toString();
+								data = agentFile(jid, md5.toString(), filePath);
+							} else {
+								logger.warn("Task result file of agent {} is ignored, md5 is not a valid digest: {}", jid,
+										printable(md5));
+							}
 
 							result = new CommandExecutionResultImpl(null, commandExecution, agent.getId(),
 									message.getResponseCode(), message.getResponseMessage(), data,
@@ -203,5 +220,47 @@ public class TaskStatusSubscriberImpl implements ITaskStatusSubscriber {
 				}
 			}
 		}
+	}
+
+	/**
+	 * Only a digest is accepted as the file name, so the path can not leave
+	 * the directory of the agent.
+	 */
+	static boolean isValidMd5(Object value) {
+		return value instanceof String && MD5_DIGEST.matcher((String) value).matches();
+	}
+
+	/**
+	 * The file the agent sent: kept by Lider when the agent copied it with a
+	 * file token (ahenk 2.1.0 and later), otherwise on the file server.
+	 */
+	byte[] agentFile(String jid, String md5, String filePath) throws IOException, InterruptedException {
+		Optional<byte[]> kept = Optional.empty();
+		try {
+			kept = agentFileStore.takeResult(jid.toLowerCase(Locale.ROOT), md5);
+		} catch (IllegalArgumentException e) {
+			// a uid or digest Lider does not keep files for: only the file server can have it
+		}
+		return kept.isPresent() ? kept.get() : fetchAgentFile(filePath);
+	}
+
+	/**
+	 * Copies the file sent by the agent from the file server.
+	 */
+	protected byte[] fetchAgentFile(String remotePath) throws IOException, InterruptedException {
+		return new FileCopyUtils().fetchFile(configurationService.getFileServerHost(),
+				configurationService.getFileServerPort(), configurationService.getFileServerUsername(),
+				configurationService.getFileServerPassword(), remotePath);
+	}
+
+	/**
+	 * Value written to the log: a line break can not start a new log line.
+	 */
+	private static String printable(Object value) {
+		if (value == null) {
+			return "null";
+		}
+		String text = value.toString().replaceAll("\\p{Cntrl}", "?");
+		return text.length() > 100 ? text.substring(0, 100) + "..." : text;
 	}
 }

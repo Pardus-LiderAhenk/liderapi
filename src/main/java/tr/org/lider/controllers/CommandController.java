@@ -23,6 +23,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import tr.org.lider.entities.CommandExecutionResultImpl;
 import tr.org.lider.entities.CommandImpl;
 import tr.org.lider.services.CommandService;
+import tr.org.lider.services.TaskAccessService;
 import tr.org.lider.constant.RoleConstants;
 
 @Secured({RoleConstants.ROLE_ADMIN, RoleConstants.ROLE_COMPUTERS })
@@ -33,6 +34,9 @@ public class CommandController {
 
 	@Autowired
 	CommandService commandService;
+
+	@Autowired
+	TaskAccessService taskAccessService;
 	
 	@GetMapping(value = "/dn/{dn}")
 	public ResponseEntity<List<CommandImpl>> findAllCommandByDNList(@PathVariable String dn) {
@@ -50,11 +54,19 @@ public class CommandController {
 	@GetMapping(value = "/command-execution-result/id/{id}",produces = MediaType.APPLICATION_JSON_VALUE)
 	public ResponseEntity<CommandExecutionResultImpl>   getCommandExecutionResult(@PathVariable Long id) {
 		CommandExecutionResultImpl cer =  commandService.getCommandExecutionResultByID(id);
+		CommandImpl command = cer != null && cer.getCommandExecution() != null
+				? cer.getCommandExecution().getCommand() : null;
+		if (!taskAccessService.canManage(command)) {
+			return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+		}
+		if (cer == null) {
+			return ResponseEntity.notFound().build();
+		}
 		if(cer.getResponseData() != null)
 			cer.setResponseDataStr((new String(cer.getResponseData())));
 		return ResponseEntity
 				.status(HttpStatus.OK)
-				.body(commandService.getCommandExecutionResultByID(id));
+				.body(cer);
 	}
 
 }

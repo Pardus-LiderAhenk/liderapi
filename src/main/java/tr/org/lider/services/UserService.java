@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 import tr.org.lider.entities.UserSessionImpl;
 import tr.org.lider.ldap.LDAPServiceImpl;
 import tr.org.lider.ldap.LdapEntry;
+import tr.org.lider.ldap.LdapFilterUtils;
 import tr.org.lider.repositories.AgentUserSessionRepository;
 import tr.org.lider.security.User;
 
@@ -44,8 +45,9 @@ public class UserService implements UserDetailsService {
 		LdapEntry ldapEntry = null;
 		try {
 			configurationService.destroyConfigParams();
-			String filter= "(&(objectClass=pardusAccount)(objectClass=pardusLider)(liderPrivilege=ROLE_USER)(uid=$1))".replace("$1", userName);
-			List<LdapEntry> ldapEntries  = ldapService.findSubEntries(filter,
+			// only the user folder: who may write to another one could add an account with ROLE_ADMIN there
+			String filter= "(&(objectClass=pardusAccount)(objectClass=pardusLider)(liderPrivilege=ROLE_USER)(uid=$1))".replace("$1", LdapFilterUtils.escape(userName));
+			List<LdapEntry> ldapEntries  = ldapService.findSubEntries(configurationService.getUserLdapBaseDn(), filter,
 					new String[] { "*" }, SearchScope.SUBTREE);
 			
 			if(ldapEntries.size()>0) {

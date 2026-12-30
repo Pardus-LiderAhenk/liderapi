@@ -18,6 +18,7 @@ import tr.org.lider.entities.OperationLogImpl;
 import tr.org.lider.entities.OperationType;
 import tr.org.lider.repositories.OperationLogCriteriaBuilder;
 import tr.org.lider.repositories.OperationLogRepository;
+import tr.org.lider.utils.SensitiveDataMasker;
 
 
 /**
@@ -54,7 +55,7 @@ public class OperationLogService {
 			operationLogImpl.setCreateDate(new Date());
 			operationLogImpl.setCrudType(operationType);
 			operationLogImpl.setLogMessage(logMessage);
-			operationLogImpl.setRequestData(requestData);
+			operationLogImpl.setRequestData(SensitiveDataMasker.mask(requestData));
 			operationLogImpl.setUserId(userId);
 			operationLogImpl.setRequestIp(httpRequest.getRemoteHost());
 			operationLogRepository.save(operationLogImpl);
@@ -69,7 +70,7 @@ public class OperationLogService {
 		operationLogImpl.setCreateDate(new Date());
 		operationLogImpl.setCrudType(operationType);
 		operationLogImpl.setLogMessage(logMessage);
-		operationLogImpl.setRequestData(requestData);
+		operationLogImpl.setRequestData(SensitiveDataMasker.mask(requestData));
 		operationLogImpl.setTaskId(taskId);
 		operationLogImpl.setProfileId(profileId);
 		operationLogImpl.setPolicyId(policyId);
@@ -85,6 +86,7 @@ public class OperationLogService {
 	}
 
 	public OperationLogImpl saveOperationLog(OperationLogImpl operationLogImpl) {
+		operationLogImpl.setRequestData(SensitiveDataMasker.mask(operationLogImpl.getRequestData()));
 		return operationLogRepository.save(operationLogImpl);
 	}
 
@@ -107,15 +109,13 @@ public class OperationLogService {
 	public Page<OperationLogImpl> getLoginLogsByLiderConsole(OperationLogDTO operationLogDTO) {
 		PageRequest pageable = PageRequest.of(operationLogDTO.getPageNumber() - 1, operationLogDTO.getPageSize(), Sort.by("createDate").descending());
 		String userId = AuthenticationService.getDn();
-		Page<OperationLogImpl> pagedResult = null;
-		int sessionTypeId = 0;
-		if (operationLogDTO.getOperationType().equals("login")) {
-			sessionTypeId = OperationType.LOGIN.getId();
-		} else if (operationLogDTO.getOperationType().equals("logout")) {
-			sessionTypeId = OperationType.LOGOUT.getId();
+		// Every selection shows only the records of the current user
+		if ("login".equals(operationLogDTO.getOperationType())) {
+			return operationLogRepository.findByUserIdAndOperationType(userId, OperationType.LOGIN.getId(), pageable);
+		} else if ("logout".equals(operationLogDTO.getOperationType())) {
+			return operationLogRepository.findByUserIdAndOperationType(userId, OperationType.LOGOUT.getId(), pageable);
 		}
-		pagedResult = operationLogRepository.findByUserIdAndOperationType(userId, sessionTypeId, OperationType.LOGIN.getId(), OperationType.LOGOUT.getId(), pageable);
-		return pagedResult;
+		return operationLogRepository.findByUserId(userId, pageable);
 	}
 	
 	public OperationLogImpl getSelectedLogById(Long id) {
@@ -129,6 +129,6 @@ public class OperationLogService {
 	
 	public Page<OperationLogImpl> getLastActivityByUserIdDescLimitTen(String userId) {
 		PageRequest pageable = PageRequest.of(1 - 1, 10, Sort.by("createDate").descending());
-		return operationLogRepository.findOrderByCreateDateDesc10ByUserId(userId, pageable);
+		return operationLogRepository.findByUserId(userId, pageable);
 	}
 }

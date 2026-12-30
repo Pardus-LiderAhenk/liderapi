@@ -5,7 +5,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.*;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.web.server.ResponseStatusException;
 import tr.org.lider.constant.RoleConstants;
 import tr.org.lider.entities.*;
 import tr.org.lider.repositories.ScriptRepository;
@@ -97,6 +99,18 @@ class ScriptServiceTest {
             assertFalse(saved.getIsPublished());
             verify(operationLogService).saveOperationLog(eq(OperationType.CREATE), anyString(), any());
         }
+    }
+
+    @Test
+    void add_ScriptWithId_IsRejectedAndNotSaved() {
+        ScriptTemplate script = new ScriptTemplate();
+        script.setId(1L);
+        script.setContents("echo test");
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> scriptService.add(script));
+
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+        verifyNoInteractions(scriptRepository, operationLogService);
     }
 
     @Test

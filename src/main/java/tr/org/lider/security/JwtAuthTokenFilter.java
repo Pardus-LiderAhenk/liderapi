@@ -58,7 +58,7 @@ public class JwtAuthTokenFilter extends OncePerRequestFilter {
 					throws ServletException, IOException {
 		try {
 			String jwt = getJwt(request);
-			if (jwt != null && tokenProvider.validateJwtToken(jwt)) {
+			if (jwt != null && tokenProvider.validateJwtToken(jwt) && isActive(jwt)) {
 				String username = tokenProvider.getUserNameFromJwtToken(jwt);
 				User userDetails = userService.loadUserByUsername(username);
 				Cache<String, String> cache = cacheManager.getCache("userCache");
@@ -91,6 +91,20 @@ public class JwtAuthTokenFilter extends OncePerRequestFilter {
 			response.addHeader("reason", e.getClass().getSimpleName());
 		}
 		filterChain.doFilter(request, response);
+	}
+
+	/**
+	 * Logout and a password change remove the token from the cache. Without this check the token would work
+	 * until it expires: AESHash.decrypt returns null for a missing value, it does not throw. The request
+	 * goes on without a login, so a protected address answers 401.
+	 */
+	private boolean isActive(String jwt) {
+		Cache<String, String> cache = cacheManager.getCache("userCache");
+		if (cache == null || cache.get(jwt) == null) {
+			logger.warn("JWT rejected: the session is closed");
+			return false;
+		}
+		return true;
 	}
 
 	private String getJwt(HttpServletRequest request) {

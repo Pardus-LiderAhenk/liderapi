@@ -166,8 +166,7 @@ public class SudoGroupsController {
 	public ResponseEntity<Boolean> deleteEntry(@PathVariable String dn) {
 		try {
 			if(dn != configurationService.getAgentLdapBaseDn()) {
-				ldapService.updateOLCAccessRulesAfterEntryDelete(dn);
-				ldapService.deleteNodes(ldapService.getOuAndOuSubTreeDetail(dn));
+				ldapService.deleteTree(dn, configurationService.getUserLdapRolesDn());
 				
 				Map<String, Object> requestData = new HashMap<String, Object>();
 				requestData.put("dn", dn);
@@ -207,7 +206,7 @@ public class SudoGroupsController {
 			Map<String, Object> requestData = new HashMap<String, Object>();
 			requestData.put("SourceDN",sourceDN);
 			requestData.put("DestinationDN",destinationDN);
-			ldapService.moveEntry(sourceDN, destinationDN);
+			ldapService.moveEntry(sourceDN, destinationDN, configurationService.getUserLdapRolesDn());
 			String log = "Entry has been moved from " + sourceDN + " to " + destinationDN ;
 			operationLogService.saveOperationLog(OperationType.MOVE, log, null,null, null, null);
 			logger.info(log);

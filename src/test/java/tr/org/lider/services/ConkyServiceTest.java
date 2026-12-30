@@ -6,6 +6,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import tr.org.lider.entities.ConkyTemplate;
 import tr.org.lider.entities.OperationType;
 import tr.org.lider.repositories.ConkyRepository;
@@ -14,6 +16,7 @@ import java.util.Date;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -36,7 +39,6 @@ class ConkyServiceTest {
     @Test
     void add() {
         ConkyTemplate conkyTemplate = new ConkyTemplate();
-        conkyTemplate.setId(1L);
         conkyTemplate.setLabel("Test Conky");
         conkyTemplate.setContents("Test Contents");
         conkyTemplate.setSettings("Test Settings");
@@ -56,6 +58,17 @@ class ConkyServiceTest {
 
         verify(operationLogService, times(1)).saveOperationLog(eq(OperationType.CREATE),
                 eq("Created system monitoring definition"), any(byte[].class));
+    }
+
+    @Test
+    void add_TemplateWithId_IsRejectedAndNotSaved() {
+        ConkyTemplate conkyTemplate = new ConkyTemplate();
+        conkyTemplate.setId(1L);
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> conkyService.add(conkyTemplate));
+
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+        verifyNoInteractions(conkyRepository, operationLogService);
     }
 
     @Test
